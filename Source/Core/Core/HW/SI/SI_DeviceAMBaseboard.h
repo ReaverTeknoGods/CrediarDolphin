@@ -187,8 +187,8 @@ public:
   // run the SI Buffer
   int RunBuffer(u8* buffer, int request_length) override;
 
-  // return true on new data
-  bool GetData(u32& hi, u32& low) override;
+  // return data response
+  DataResponse GetData(u32& hi, u32& low) override;
 
   // send a command directly
   void SendCommand(u32 command, u8 poll) override;

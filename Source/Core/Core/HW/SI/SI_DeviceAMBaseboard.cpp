@@ -2125,12 +2125,12 @@ int CSIDevice_AMBaseboard::RunBuffer(u8* _pBuffer, int request_length)
 }
 
 // Unused
-bool CSIDevice_AMBaseboard::GetData(u32& _Hi, u32& _Low)
+DataResponse CSIDevice_AMBaseboard::GetData(u32& _Hi, u32& _Low)
 {
   _Low = 0;
   _Hi = 0x00800000;
 
-  return true;
+  return DataResponse::Success;
 }
 
 void CSIDevice_AMBaseboard::SendCommand(u32 _Cmd, u8 _Poll)
