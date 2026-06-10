@@ -636,8 +636,6 @@ if(WIN32 OR APPLE)
 endif()
 add_subdirectory(Externals/tinygltf)
 
-add_subdirectory(Externals/tinygltf)
-
 if(ENABLE_VULKAN)
   add_definitions(-DHAS_VULKAN)
 
