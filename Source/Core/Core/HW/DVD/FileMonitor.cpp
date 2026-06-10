@@ -3,7 +3,6 @@
 
 #include "Core/HW/DVD/FileMonitor.h"
 
-#include <algorithm>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -43,7 +42,7 @@ static bool IsSoundFile(const std::string& filename)
       ".str",    // Harry Potter & the Sorcerer's Stone
   };
 
-  return extensions.find(extension) != extensions.end();
+  return extensions.contains(extension);
 }
 
 FileLogger::FileLogger() = default;

@@ -6,7 +6,6 @@
 #include <array>
 
 #include "Common/Assert.h"
-#include "Common/TypeUtils.h"
 #include "Core/PowerPC/Gekko.h"
 
 namespace
@@ -102,7 +101,7 @@ constexpr std::array<JitArm64OpTemplate, 13> s_table4{{
     {592, &JitArm64::ps_mergeXX},  // ps_merge10
     {624, &JitArm64::ps_mergeXX},  // ps_merge11
 
-    {1014, &JitArm64::FallBackToInterpreter},  // dcbz_l
+    {1014, &JitArm64::dcbz},  // dcbz_l
 }};
 
 constexpr std::array<JitArm64OpTemplate, 17> s_table4_2{{
@@ -173,8 +172,8 @@ constexpr std::array<JitArm64OpTemplate, 107> s_table31{{
     {616, &JitArm64::negx},     // negox
     {40, &JitArm64::subfx},     // subfx
     {552, &JitArm64::subfx},    // subfox
-    {8, &JitArm64::subfcx},     // subfcx
-    {520, &JitArm64::subfcx},   // subfcox
+    {8, &JitArm64::subfx},      // subfcx
+    {520, &JitArm64::subfx},    // subfcox
     {136, &JitArm64::subfex},   // subfex
     {648, &JitArm64::subfex},   // subfeox
     {232, &JitArm64::subfex},   // subfmex
@@ -267,18 +266,18 @@ constexpr std::array<JitArm64OpTemplate, 107> s_table31{{
     {759, &JitArm64::stfXX},  // stfdux
     {983, &JitArm64::stfXX},  // stfiwx
 
-    {19, &JitArm64::mfcr},     // mfcr
-    {83, &JitArm64::mfmsr},    // mfmsr
-    {144, &JitArm64::mtcrf},   // mtcrf
-    {146, &JitArm64::mtmsr},   // mtmsr
-    {210, &JitArm64::mtsr},    // mtsr
-    {242, &JitArm64::mtsrin},  // mtsrin
-    {339, &JitArm64::mfspr},   // mfspr
-    {467, &JitArm64::mtspr},   // mtspr
-    {371, &JitArm64::mftb},    // mftb
-    {512, &JitArm64::mcrxr},   // mcrxr
-    {595, &JitArm64::mfsr},    // mfsr
-    {659, &JitArm64::mfsrin},  // mfsrin
+    {19, &JitArm64::mfcr},                    // mfcr
+    {83, &JitArm64::mfmsr},                   // mfmsr
+    {144, &JitArm64::mtcrf},                  // mtcrf
+    {146, &JitArm64::mtmsr},                  // mtmsr
+    {210, &JitArm64::FallBackToInterpreter},  // mtsr
+    {242, &JitArm64::FallBackToInterpreter},  // mtsrin
+    {339, &JitArm64::mfspr},                  // mfspr
+    {467, &JitArm64::mtspr},                  // mtspr
+    {371, &JitArm64::mftb},                   // mftb
+    {512, &JitArm64::mcrxr},                  // mcrxr
+    {595, &JitArm64::mfsr},                   // mfsr
+    {659, &JitArm64::mfsrin},                 // mfsrin
 
     {4, &JitArm64::twx},                      // tw
     {598, &JitArm64::DoNothing},              // sync
@@ -336,10 +335,9 @@ constexpr std::array<JitArm64OpTemplate, 10> s_table63_2{{
     {31, &JitArm64::fp_arith},  // fnmaddx
 }};
 
-constexpr std::array<JitArm64::Instruction, 64> s_dyna_op_table = []() consteval
-{
+constexpr std::array<JitArm64::Instruction, 64> s_dyna_op_table = []() consteval {
   std::array<JitArm64::Instruction, 64> table{};
-  Common::Fill(table, &JitArm64::FallBackToInterpreter);
+  table.fill(&JitArm64::FallBackToInterpreter);
 
   for (auto& tpl : s_primary_table)
   {
@@ -351,10 +349,9 @@ constexpr std::array<JitArm64::Instruction, 64> s_dyna_op_table = []() consteval
 }
 ();
 
-constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table4 = []() consteval
-{
+constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table4 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
-  Common::Fill(table, &JitArm64::FallBackToInterpreter);
+  table.fill(&JitArm64::FallBackToInterpreter);
 
   for (u32 i = 0; i < 32; i++)
   {
@@ -389,10 +386,9 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table4 = []() conste
 }
 ();
 
-constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table19 = []() consteval
-{
+constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table19 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
-  Common::Fill(table, &JitArm64::FallBackToInterpreter);
+  table.fill(&JitArm64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table19)
   {
@@ -404,10 +400,9 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table19 = []() const
 }
 ();
 
-constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table31 = []() consteval
-{
+constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table31 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
-  Common::Fill(table, &JitArm64::FallBackToInterpreter);
+  table.fill(&JitArm64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table31)
   {
@@ -419,10 +414,9 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table31 = []() const
 }
 ();
 
-constexpr std::array<JitArm64::Instruction, 32> s_dyna_op_table59 = []() consteval
-{
+constexpr std::array<JitArm64::Instruction, 32> s_dyna_op_table59 = []() consteval {
   std::array<JitArm64::Instruction, 32> table{};
-  Common::Fill(table, &JitArm64::FallBackToInterpreter);
+  table.fill(&JitArm64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table59)
   {
@@ -434,10 +428,9 @@ constexpr std::array<JitArm64::Instruction, 32> s_dyna_op_table59 = []() constev
 }
 ();
 
-constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table63 = []() consteval
-{
+constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table63 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
-  Common::Fill(table, &JitArm64::FallBackToInterpreter);
+  table.fill(&JitArm64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table63)
   {
@@ -457,8 +450,7 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table63 = []() const
   }
 
   return table;
-}
-();
+}();
 
 }  // Anonymous namespace
 

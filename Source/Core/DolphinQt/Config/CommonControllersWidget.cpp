@@ -9,9 +9,9 @@
 #include <QVBoxLayout>
 
 #include "Core/Config/MainSettings.h"
-#include "Core/Core.h"
 
 #include "DolphinQt/Config/ControllerInterface/ControllerInterfaceWindow.h"
+#include "DolphinQt/Config/SDLHints/SDLHintsWindow.h"
 #include "DolphinQt/QtUtils/NonDefaultQPushButton.h"
 #include "DolphinQt/QtUtils/SetWindowDecorations.h"
 #include "DolphinQt/QtUtils/SignalBlocking.h"
@@ -35,9 +35,11 @@ void CommonControllersWidget::CreateLayout()
   m_common_bg_input = new QCheckBox(tr("Background Input"));
   m_common_configure_controller_interface =
       new NonDefaultQPushButton(tr("Alternate Input Sources"));
+  m_common_configure_sdl_hints = new NonDefaultQPushButton(tr("SDL Controller Settings"));
 
   m_common_layout->addWidget(m_common_bg_input);
   m_common_layout->addWidget(m_common_configure_controller_interface);
+  m_common_layout->addWidget(m_common_configure_sdl_hints);
 
   m_common_box->setLayout(m_common_layout);
 
@@ -53,6 +55,8 @@ void CommonControllersWidget::ConnectWidgets()
   connect(m_common_bg_input, &QCheckBox::toggled, this, &CommonControllersWidget::SaveSettings);
   connect(m_common_configure_controller_interface, &QPushButton::clicked, this,
           &CommonControllersWidget::OnControllerInterfaceConfigure);
+  connect(m_common_configure_sdl_hints, &QPushButton::clicked, this,
+          &CommonControllersWidget::OnSDLHintConfigure);
 }
 
 void CommonControllersWidget::OnControllerInterfaceConfigure()
@@ -61,6 +65,14 @@ void CommonControllersWidget::OnControllerInterfaceConfigure()
   window->setAttribute(Qt::WA_DeleteOnClose, true);
   window->setWindowModality(Qt::WindowModality::WindowModal);
   SetQWidgetWindowDecorations(window);
+  window->show();
+}
+
+void CommonControllersWidget::OnSDLHintConfigure()
+{
+  SDLHintsWindow* window = new SDLHintsWindow(this);
+  window->setAttribute(Qt::WA_DeleteOnClose, true);
+  window->setWindowModality(Qt::WindowModality::WindowModal);
   window->show();
 }
 

@@ -7,7 +7,6 @@
 
 #include "VideoCommon/BPMemory.h"
 #include "VideoCommon/DriverDetails.h"
-#include "VideoCommon/NativeVertexFormat.h"
 #include "VideoCommon/PixelShaderGen.h"
 #include "VideoCommon/ShaderGenCommon.h"
 #include "VideoCommon/UberShaderCommon.h"
@@ -283,11 +282,11 @@ PixelShaderUid GetPixelShaderUid()
   uid_data->early_depth = bpmem.GetEmulatedZ() == EmulatedZ::Early &&
                           (g_ActiveConfig.bFastDepthCalc ||
                            bpmem.alpha_test.TestResult() == AlphaTestResult::Undetermined) &&
-                          !(bpmem.zmode.testenable && bpmem.genMode.zfreeze);
+                          !(bpmem.zmode.test_enable && bpmem.genMode.zfreeze);
   uid_data->per_pixel_depth =
       (bpmem.ztex2.op != ZTexOp::Disabled && bpmem.GetEmulatedZ() == EmulatedZ::Late) ||
-      (!g_ActiveConfig.bFastDepthCalc && bpmem.zmode.testenable && !uid_data->early_depth) ||
-      (bpmem.zmode.testenable && bpmem.genMode.zfreeze);
+      (!g_ActiveConfig.bFastDepthCalc && bpmem.zmode.test_enable && !uid_data->early_depth) ||
+      (bpmem.zmode.test_enable && bpmem.genMode.zfreeze);
   uid_data->uint_output = bpmem.blendmode.UseLogicOp();
 
   return out;
@@ -663,9 +662,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
               "    D = D << scale;\n"
               "  }}\n"
               "\n"
-              "  // TODO: Is this rounding bias still added when the scale is divide by 2?  "
-              "Currently we "
-              "do not apply it.\n"
+              "  // This rounding bias is not added when the scale is divide by 2\n"
               "  if (scale != 3u)\n"
               "    lerp = lerp + (op ? 127 : 128);\n"
               "\n"
@@ -724,6 +721,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
 
   out.Write("struct State {{\n"
             "  int4 Reg[4];\n"
+            "  int4 RawTexColor;\n"
             "  int4 TexColor;\n"
             "  int AlphaBump;\n"
             "}};\n"
@@ -850,17 +848,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
   out.Write("}}\n"
             "\n");
 
-  out.Write("// Helper function for Custom Shader Input Type\n"
-            "uint getColorInputType(uint index) {{\n");
-  WriteSwitch(out, api_type, "index", tev_c_input_type, 2, false);
-  out.Write("}}\n"
-            "\n"
-            "uint getAlphaInputType(uint index) {{\n");
-  WriteSwitch(out, api_type, "index", tev_a_input_type, 2, false);
-  out.Write("}}\n"
-            "\n");
-
-  // Since the fixed-point texture coodinate variables aren't global, we need to pass
+  // Since the fixed-point texture coordinate variables aren't global, we need to pass
   // them to the select function.  This applies to all backends.
   if (numTexgen > 0)
   {
@@ -878,14 +866,6 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
 
   out.Write("  uint num_stages = {};\n\n",
             BitfieldExtract<&GenMode::numtevstages>("bpmem_genmode"));
-
-  bool has_custom_shader_details = false;
-  if (std::any_of(custom_details.shaders.begin(), custom_details.shaders.end(),
-                  [](const std::optional<CustomPixelShader>& ps) { return ps.has_value(); }))
-  {
-    WriteCustomShaderStructImpl(&out, numTexgen, per_pixel_lighting);
-    has_custom_shader_details = true;
-  }
 
   if (use_framebuffer_fetch)
   {
@@ -920,6 +900,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
   out.Write("  int3 tevcoord = int3(0, 0, 0);\n"
             "  State s;\n"
             "  s.TexColor = int4(0, 0, 0, 0);\n"
+            "  s.RawTexColor = int4(0, 0, 0, 0);\n"
             "  s.AlphaBump = 0;\n"
             "\n");
   for (int i = 0; i < 4; i++)
@@ -1090,10 +1071,10 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
               "      uint sampler_num = {};\n",
               BitfieldExtract<&TwoTevStageOrders::texmap_even>("ss.order"));
     out.Write("\n"
-              "      int4 color = sampleTextureWrapper(sampler_num, tevcoord.xy, layer);\n"
+              "      s.RawTexColor = sampleTextureWrapper(sampler_num, tevcoord.xy, layer);\n"
               "      uint swap = {};\n",
               BitfieldExtract<&TevStageCombiner::AlphaCombiner::tswap>("ss.ac"));
-    out.Write("      s.TexColor = Swizzle(swap, color);\n");
+    out.Write("      s.TexColor = Swizzle(swap, s.RawTexColor);\n");
     out.Write("    }} else {{\n"
               "      // Texture is disabled\n"
               "      s.TexColor = int4(255, 255, 255, 255);\n"
@@ -1237,78 +1218,6 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
             "\n"
             "      // Write result to the correct input register of the next stage\n");
   WriteSwitch(out, api_type, "alpha_dest", tev_a_set_table, 6, true);
-  if (has_custom_shader_details)
-  {
-    for (u32 stage_index = 0; stage_index < 16; stage_index++)
-    {
-      out.Write("\tif (stage == {}u) {{\n", stage_index);
-      // Color input
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[0].value = color_A / float3(255.0, "
-                "255.0, 255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[0].input_type = "
-                "getColorInputType(color_a);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[1].value = color_B / float3(255.0, "
-                "255.0, 255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[1].input_type = "
-                "getColorInputType(color_b);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[2].value = color_C / float3(255.0, "
-                "255.0, 255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[2].input_type = "
-                "getColorInputType(color_c);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[3].value = color_D / float3(255.0, "
-                "255.0, 255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_color[3].input_type = "
-                "getColorInputType(color_c);\n",
-                stage_index);
-
-      // Alpha input
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[0].value = alpha_A / float(255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[0].input_type = "
-                "getAlphaInputType(alpha_a);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[1].value = alpha_B / float(255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[1].input_type = "
-                "getAlphaInputType(alpha_b);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[2].value = alpha_C / float(255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[2].input_type = "
-                "getAlphaInputType(alpha_c);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[3].value = alpha_D / float(255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].input_alpha[3].input_type = "
-                "getAlphaInputType(alpha_d);\n",
-                stage_index);
-
-      if (numTexgen != 0)
-      {
-        // Texmap
-        out.Write("\t\tif (texture_enabled) {{\n");
-        out.Write("\t\t\tuint sampler_num = {};\n",
-                  BitfieldExtract<&TwoTevStageOrders::texmap_even>("ss.order"));
-        out.Write("\t\tcustom_data.tev_stages[{}].texmap = sampler_num;\n", stage_index);
-        out.Write("\t\t}}\n");
-      }
-
-      // Output
-      out.Write("\t\tcustom_data.tev_stages[{}].output_color.rgb = color / float3(255.0, 255.0, "
-                "255.0);\n",
-                stage_index);
-      out.Write("\t\tcustom_data.tev_stages[{}].output_color.a = alpha / float(255.0);\n",
-                stage_index);
-      out.Write("\t}}\n");
-    }
-  }
   out.Write("    }}\n");
   out.Write("    }} // Main TEV loop\n");
   out.Write("\n");
@@ -1371,7 +1280,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
             "    int ztex = int(" I_ZBIAS "[1].w); // fixed bias\n"
             "\n"
             "    // Whatever texture was in our last stage, it's now our depth texture\n"
-            "    ztex += idot(s.TexColor.xyzw, " I_ZBIAS "[0].xyzw);\n"
+            "    ztex += idot(s.RawTexColor.xyzw, " I_ZBIAS "[0].xyzw);\n"
             "    ztex += (bpmem_ztex_op == 1u) ? zCoord : 0;\n"
             "    zCoord = ztex & 0xFFFFFF;\n"
             "  }}\n"
@@ -1390,7 +1299,8 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
 
   out.Write("  // Alpha Test\n");
 
-  if (early_depth && DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DISCARD_WITH_EARLY_Z))
+  if (early_depth && DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DISCARD_WITH_EARLY_Z) &&
+      host_config.backend_shader_framebuffer_fetch)
   {
     // Instead of using discard, fetch the framebuffer's color value and use it as the output
     // for this fragment.
@@ -1434,8 +1344,8 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
             "    // Flipper uses a standard 2x2 Bayer Matrix for 6 bit dithering\n"
             "    // Here the matrix is encoded into the two factor constants\n"
             "    int2 dither = int2(rawpos.xy) & 1;\n"
-            "    TevResult.rgb = (TevResult.rgb - (TevResult.rgb >> 6)) + abs(dither.y * 3 - "
-            "dither.x * 2);\n"
+            "    TevResult.rgb = (TevResult.rgb - (TevResult.rgb >> 6)) + (dither.x ^ dither.y) * "
+            "2 + dither.y;\n"
             "  }}\n\n");
 
   // =========

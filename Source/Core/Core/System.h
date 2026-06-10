@@ -8,16 +8,18 @@
 class GeometryShaderManager;
 class Interpreter;
 class JitInterface;
+class PerformanceMetrics;
 class PixelShaderManager;
 class SoundStream;
 struct Sram;
 class VertexShaderManager;
+struct VideoEvents;
 class XFStateManager;
 
 namespace AudioInterface
 {
 class AudioInterfaceManager;
-};
+}
 namespace CPU
 {
 class CPUManager;
@@ -42,7 +44,7 @@ class DVDThread;
 namespace ExpansionInterface
 {
 class ExpansionInterfaceManager;
-};
+}
 namespace Fifo
 {
 class FifoManager;
@@ -56,7 +58,8 @@ class GPFifoManager;
 namespace IOS::HLE
 {
 class EmulationKernel;
-}
+class USBScanner;
+}  // namespace IOS::HLE
 namespace HSP
 {
 class HSPManager;
@@ -69,15 +72,15 @@ namespace IOS::HLE::USB
 {
 class SkylanderPortal;
 class InfinityBase;
-};  // namespace IOS::HLE::USB
+}  // namespace IOS::HLE::USB
 namespace Memory
 {
 class MemoryManager;
-};
+}
 namespace MemoryInterface
 {
 class MemoryInterfaceManager;
-};
+}
 namespace Movie
 {
 class MovieManager;
@@ -85,7 +88,7 @@ class MovieManager;
 namespace PixelEngine
 {
 class PixelEngineManager;
-};
+}
 namespace PowerPC
 {
 class MMU;
@@ -100,19 +103,19 @@ class ProcessorInterfaceManager;
 namespace SerialInterface
 {
 class SerialInterfaceManager;
-};
+}
 namespace SystemTimers
 {
 class SystemTimersManager;
 }
 namespace VideoCommon
 {
-class CustomAssetLoader;
-}
+class CustomResourceManager;
+}  // namespace VideoCommon
 namespace VideoInterface
 {
 class VideoInterfaceManager;
-};
+}
 
 namespace Core
 {
@@ -141,10 +144,12 @@ public:
   bool IsMMUMode() const { return m_mmu_enabled; }
   bool IsPauseOnPanicMode() const { return m_pause_on_panic_enabled; }
   bool IsMIOS() const { return m_is_mios; }
+  bool IsTriforce() const { return m_is_triforce; }
   bool IsWii() const { return m_is_wii; }
   bool IsBranchWatchIgnoreApploader() { return m_branch_watch_ignore_apploader; }
 
   void SetIsMIOS(bool is_mios) { m_is_mios = is_mios; }
+  void SetIsTriforce(bool is_triforce) { m_is_triforce = is_triforce; }
   void SetIsWii(bool is_wii) { m_is_wii = is_wii; }
   void SetIsBranchWatchIgnoreApploader(bool enable) { m_branch_watch_ignore_apploader = enable; }
 
@@ -181,6 +186,7 @@ public:
   MemoryInterface::MemoryInterfaceManager& GetMemoryInterface() const;
   PowerPC::MMU& GetMMU() const;
   Movie::MovieManager& GetMovie() const;
+  PerformanceMetrics& GetPerfMetrics() const;
   PixelEngine::PixelEngineManager& GetPixelEngine() const;
   PixelShaderManager& GetPixelShaderManager() const;
   PowerPC::PowerPCManager& GetPowerPC() const;
@@ -190,10 +196,12 @@ public:
   SerialInterface::SerialInterfaceManager& GetSerialInterface() const;
   Sram& GetSRAM() const;
   SystemTimers::SystemTimersManager& GetSystemTimers() const;
+  IOS::HLE::USBScanner& GetUSBScanner() const;
   VertexShaderManager& GetVertexShaderManager() const;
   XFStateManager& GetXFStateManager() const;
   VideoInterface::VideoInterfaceManager& GetVideoInterface() const;
-  VideoCommon::CustomAssetLoader& GetCustomAssetLoader() const;
+  VideoCommon::CustomResourceManager& GetCustomResourceManager() const;
+  VideoEvents& GetVideoEvents() const;
 
 private:
   System();
@@ -205,6 +213,7 @@ private:
   bool m_mmu_enabled = false;
   bool m_pause_on_panic_enabled = false;
   bool m_is_mios = false;
+  bool m_is_triforce = false;
   bool m_is_wii = false;
   bool m_branch_watch_ignore_apploader = false;
 };

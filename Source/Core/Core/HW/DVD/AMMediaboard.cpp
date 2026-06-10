@@ -1,73 +1,66 @@
-// Copyright 2017 Dolphin Emulator Project
+// Copyright 2025 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-
-#pragma warning(disable : 4189)
-
-#include "Core/HW/EXI/EXI_DeviceAMBaseboard.h"
+#include "Core/HW/DVD/AMMediaboard.h"
 
 #include <algorithm>
-#include <memory>
-#include <optional>
+#include <bit>
+#include <random>
 #include <string>
-#include <vector>
+#include <unordered_map>
 
 #include <fmt/format.h>
 
-#include "Common/CommonPaths.h"
+#include "Common/BitUtils.h"
 #include "Common/CommonTypes.h"
-#include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
-#include "Common/IniFile.h"
 #include "Common/Logging/Log.h"
-#include "Core/Boot/Boot.h"
-#include "Core/BootManager.h"
+#include "Common/ScopeGuard.h"
+
 #include "Core/Config/MainSettings.h"
-#include "Core/Config/SYSCONFSettings.h"
-#include "Core/ConfigLoaders/BaseConfigLoader.h"
-#include "Core/ConfigLoaders/NetPlayConfigLoader.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
+#include "Core/CoreTiming.h"
 #include "Core/HLE/HLE.h"
-#include "Core/HW/DVD/AMMediaboard.h"
-#include "Core/HW/DVD/DVDInterface.h"
-#include "Core/HW/DVD/DVDThread.h"
-#include "Core/HW/EXI/EXI.h"
-#include "Core/HW/MMIO.h"
+#include "Core/HW/EXI/EXI_DeviceBaseboard.h"
 #include "Core/HW/Memmap.h"
-#include "Core/HW/SI/SI.h"
-#include "Core/HW/SI/SI_Device.h"
-#include "Core/HW/Sram.h"
-#include "Core/HW/WiimoteReal/WiimoteReal.h"
 #include "Core/IOS/Network/Socket.h"
 #include "Core/Movie.h"
-#include "Core/NetPlayProto.h"
-#include "Core/PowerPC/PPCSymbolDB.h"
-#include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
-#include "Core/WiiRoot.h"
-#include "DiscIO/DirectoryBlob.h"
-#include "DiscIO/Enums.h"
-#include "DiscIO/VolumeDisc.h"
+
+#include "DiscIO/CachedBlob.h"
+#include "VideoCommon/OnScreenDisplay.h"
 
 #if defined(__linux__) or defined(__APPLE__) or defined(__FreeBSD__) or defined(__NetBSD__) or     \
     defined(__HAIKU__)
 
 #include <unistd.h>
 
-#define closesocket close
-#define ioctlsocket ioctl
+#include "Common/UnixUtil.h"
 
-#define WSAEWOULDBLOCK 10035L
-#define SOCKET_ERROR (-1)
+static constexpr auto* closesocket = close;
+static auto ioctlsocket(auto... args)
+{
+  return ioctl(args...);
+}
 
-typedef int SOCKET;
+static constexpr int WSAEWOULDBLOCK = 10035;
+static constexpr int SOCKET_ERROR = -1;
 
-static int WSAGetLastError(void)
+using SOCKET = int;
+using WSAPOLLFD = pollfd;
+
+static constexpr SOCKET INVALID_SOCKET = SOCKET(~0);
+
+static int WSAGetLastError()
 {
   switch (errno)
   {
+#if EAGAIN != EWOULDBLOCK
+  case EAGAIN:
+#endif
+  case EINPROGRESS:
   case EWOULDBLOCK:
     return WSAEWOULDBLOCK;
   default:
@@ -82,401 +75,1340 @@ static int WSAGetLastError(void)
 namespace AMMediaboard
 {
 
-static u32 s_firmwaremap = 0;
-static u32 s_segaboot = 0;
-static u32 s_namco_cam = 0;
-static u32 s_timeouts[3] = {20000, 20000, 20000};
-static u32 s_last_error = SSC_SUCCESS;
+// Written via Write_U32_Swap (LE) because PPC display code reads with lwz + manual bswap32.
+static constexpr u32 TEST_OK_WORD0 = 0x54455354;  // "TEST"
+static constexpr u32 TEST_OK_WORD1 = 0x204F4B00;  // " OK\0"
 
-static u32 s_GCAM_key_a = 0;
-static u32 s_GCAM_key_b = 0;
-static u32 s_GCAM_key_c = 0;
-
-static File::IOFile* s_netcfg = nullptr;
-static File::IOFile* s_netctrl = nullptr;
-static File::IOFile* s_extra = nullptr;
-static File::IOFile* s_backup = nullptr;
-static File::IOFile* s_dimm = nullptr;
-
-static u8* s_dimm_disc = nullptr;
-
-static u8 s_firmware[2 * 1024 * 1024];
-static u8 s_media_buffer[0x300];
-static u8 s_network_command_buffer[0x4FFE00];
-static u8 s_network_buffer[128 * 1024];
-
-// Sockets FDs are required to go from 0 to 63
-// Games use the FD as indexes so we have to workaround it.
-
-static SOCKET s_sockets[64];
-
-static SOCKET socket_(int af, int type, int protocol)
+MediaBoardRange::MediaBoardRange(u32 start_, u32 size_, std::span<u8> buffer_)
+    : start{start_}, end{start_ + std::min(size_, u32(buffer_.size()))}, buffer{buffer_.data()},
+      buffer_size{buffer_.size()}
 {
-  for (u32 i = 1; i < 64; ++i)
-  {
-    if (s_sockets[i] == SOCKET_ERROR)
-    {
-      s_sockets[i] = socket(af, type, protocol);
-      return i;
-    }
-  }
-
-  // Out of sockets
-  return SOCKET_ERROR;
+  if (size_ <= buffer_.size())
+    return;
+  WARN_LOG_FMT(AMMEDIABOARD,
+               "Invalid MediaBoardRange: start=0x{:08x}, size=0x{:06x}, buffer_size=0x{:06x}",
+               start, size_, buffer_.size());
 }
 
-static SOCKET accept_(int fd, struct sockaddr* addr, int* len)
+using Common::SEND_FLAGS;
+
+enum class GuestSocket : s32
 {
-  for (u32 i = 1; i < 64; ++i)
+};
+static constexpr auto INVALID_GUEST_SOCKET = GuestSocket(-1);
+
+struct TimeVal
+{
+  // TODO: Verify this.
+  u64 seconds;
+  u32 microseconds;
+};
+
+struct GuestFdSet
+{
+  static constexpr std::size_t BIT_COUNT = 256;
+
+  std::array<u8, BIT_COUNT / CHAR_BIT> bits{};
+
+  constexpr bool IsFdSet(GuestSocket s) const
   {
-    if (s_sockets[i] == SOCKET_ERROR)
-    {
-      s_sockets[i] = accept(fd, addr, (socklen_t*)len);
-      if (s_sockets[i] == SOCKET_ERROR)
-        return SOCKET_ERROR;
-      return i;
-    }
+    const auto index = std::size_t(s);
+    assert(index < BIT_COUNT);
+    return Common::ExtractBit(bits[index / CHAR_BIT], index % CHAR_BIT) != 0;
   }
 
-  // Out of sockets
-  return SOCKET_ERROR;
+  constexpr void SetFd(GuestSocket s, bool value = true)
+  {
+    const auto index = std::size_t(s);
+    assert(index < BIT_COUNT);
+    Common::SetBit(bits[index / CHAR_BIT], index % CHAR_BIT, value);
+  }
+};
+static_assert(sizeof(GuestFdSet) == 32);
+
+// This seems to be based on VxWorks sockaddr_in.
+struct GuestSocketAddress
+{
+  // Seemingly always zero or random values ? Game bug ?
+  // This is the struct size in VxWorks.
+  u8 unknown_value;
+
+  u8 ip_family;
+  u16 port;  // Network byte order.
+  Common::IPAddress ip_address;
+  std::array<u8, 8> padding;
+};
+static_assert(sizeof(GuestSocketAddress) == 16);
+
+static bool s_firmware_map = false;
+static bool s_test_menu = false;
+static std::array<u32, 3> s_timeouts = {20000, 20000, 20000};
+static u32 s_last_error = SSC_SUCCESS;
+
+static u32 s_gcam_key_a = 0;
+static u32 s_gcam_key_b = 0;
+static u32 s_gcam_key_c = 0;
+
+static File::IOFile s_netcfg;
+static File::IOFile s_netctrl;
+static File::IOFile s_extra;
+static File::IOFile s_backup;
+static File::IOFile s_dimm;
+
+static std::unique_ptr<DiscIO::BlobReader> s_dimm_disc;
+
+static std::array<u8, 0x200000> s_firmware;
+static std::array<u32, 0xc0> s_media_buffer_32;
+static u8* const s_media_buffer = reinterpret_cast<u8*>(s_media_buffer_32.data());
+
+// Both Execute paths write responses to s_media_buffer, so one overwrites the other.
+// Keep separate copies so each path's DMA Read returns its own response.
+static std::array<u32, 8> s_exec1_last_response{};
+static std::array<u32, 8> s_exec2_last_response{};
+
+static CoreTiming::EventType* s_et_test_hw_phase2 = nullptr;
+static std::array<u8, 0x4ffe00> s_network_command_buffer;
+static std::array<u8, 0x80000> s_network_buffer;
+static std::array<u8, 0x1000> s_allnet_buffer;
+static std::array<u8, 0x8500> s_allnet_settings;
+
+static Common::IPAddress s_game_modified_ip_address;
+
+// Fake loading the game to have a chance to enter test mode
+static u32 s_board_status = LoadingGameProgram;
+static u32 s_load_progress = 80;
+
+static constexpr std::size_t MAX_IPV4_STRING_LENGTH = 15;
+
+constexpr char s_allnet_reply[] = {
+    "uri=http://"
+    "sega.com&host=sega.com&nickname=sega&name=sega&year=2025&month=08&day=16&hour=21&minute=10&"
+    "second=12&place_id=1234&setting=0x123&region0=jap&region_name0=japan&region_name1=usa&region_"
+    "name2=asia&region_name3=export&end"};
+
+static const MediaBoardRange s_mediaboard_ranges[] = {
+    {DIMMCommandVersion1, 0x40, Common::AsWritableU8Span(s_media_buffer_32)},
+    {DIMMCommandVersion2, 0x60, Common::AsWritableU8Span(s_media_buffer_32)},
+    {DIMMCommandVersion2_2, 0x220, Common::AsWritableU8Span(s_media_buffer_32)},
+    {NetworkCommandAddress1, 0x1040, s_network_command_buffer},
+    {NetworkCommandAddress2, 0x40000, s_network_command_buffer},  // TODO: Guesswork, verify this.
+    {NetworkBufferAddress1, 0x10000, s_network_buffer},
+    {NetworkBufferAddress2, 0x10000, s_network_buffer},
+    {NetworkBufferAddress3, 0x50000, s_network_buffer},
+    {NetworkBufferAddress4, 0xc0000, s_network_buffer},  // TODO: size bigger than buffer's?
+    {NetworkBufferAddress5, 0x10000, s_network_buffer},
+    {AllNetSettings, 0x8000, s_allnet_settings},
+    {AllNetBuffer, 0x1000, s_allnet_buffer},
+};
+
+static std::span<u8> GetSpanForMediaboardAddress(u32 address)
+{
+  for (const auto& range : s_mediaboard_ranges)
+  {
+    if (address >= range.start && address < range.end)
+      return std::span{range.buffer, range.buffer_size}.subspan(address - range.start);
+  }
+
+  return {};
+}
+
+static const std::unordered_map<u16, GameType> s_game_map = {
+    {0x4747, FZeroAX},
+    {0x4841, FZeroAXMonster},
+    {0x4B50, MarioKartGP},
+    {0x4B5A, MarioKartGP},
+    {0x4E4A, MarioKartGP2},
+    {0x4E4C, MarioKartGP2},
+    {0x454A, VirtuaStriker3},
+    {0x4559, VirtuaStriker3},
+    {0x4C4A, VirtuaStriker4_2006},
+    {0x4C4B, VirtuaStriker4_2006},
+    {0x4C4C, VirtuaStriker4_2006},
+    {0x484A, VirtuaStriker4},
+    {0x484E, VirtuaStriker4},
+    {0x485A, VirtuaStriker4},
+    {0x4A41, VirtuaStriker4},
+    {0x4A4A, VirtuaStriker4},
+    {0x4658, KeyOfAvalon},
+    {0x4A4E, KeyOfAvalon},
+    {0x4758, GekitouProYakyuu},
+    {0x5342, VirtuaStriker3},
+    {0x3132, VirtuaStriker3},
+    {0x454C, VirtuaStriker3},
+    {0x3030, FirmwareUpdate},
+};
+
+// Sockets FDs are required to go from 0 to 63.
+// Games use the FD as indexes so we have to workaround it.
+
+static std::array<SOCKET, SOCKET_FD_MAX> s_sockets;
+
+// TODO: Verify this.
+static constexpr u32 FIRST_VALID_FD = 1;
+static u32 s_next_valid_fd = FIRST_VALID_FD;
+
+// Flag: next 128-byte DMA Read from the media buffer should return network config
+static bool s_netconfig_read_pending = false;
+
+static GuestSocket GetAvailableGuestSocket()
+{
+  // TODO: This is a workaround to avoid a race.
+  //
+  // For some unknown reasons, the fd was:
+  //  - shared between a client (connect) and a server (accept) socket.
+  //  - closed but still used by the other in an invalid state.
+  u32 count = std::size(s_sockets);
+  while (count--)
+  {
+    const u32 i = s_next_valid_fd;
+    s_next_valid_fd = (s_next_valid_fd + 1) % std::size(s_sockets);
+    if (i < FIRST_VALID_FD)
+      continue;
+    if (s_sockets[i] == SOCKET_ERROR)
+      return GuestSocket(i);
+  }
+
+  // Out of sockets.
+  return INVALID_GUEST_SOCKET;
+}
+
+static SOCKET GetHostSocket(GuestSocket x)
+{
+  const auto index = u32(x);
+
+  if (index < std::size(s_sockets))
+    return s_sockets[index];
+
+  WARN_LOG_FMT(AMMEDIABOARD, "GC-AM: Bad GuestSocket value: {}", index);
+  return INVALID_SOCKET;
+}
+
+static GuestSocket GetGuestSocket(SOCKET x)
+{
+  const auto it = std::find(std::begin(s_sockets) + FIRST_VALID_FD, std::end(s_sockets), x);
+
+  if (it == std::end(s_sockets))
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD, "GuestSocket not found. This should not happen.");
+    return INVALID_GUEST_SOCKET;
+  }
+
+  return GuestSocket(it - std::begin(s_sockets));
+}
+
+static std::string_view GetSafeString(u32 offset, u32 max_length)
+{
+  const auto str_span = GetSpanForMediaboardAddress(offset);
+
+  if (str_span.empty())
+    return {};
+
+  // Don't exceed max_length or end of buffer.
+  const auto adjusted_length = std::min<std::size_t>(max_length, str_span.size());
+  const auto length = strnlen(reinterpret_cast<char*>(str_span.data()), adjusted_length);
+
+  return {reinterpret_cast<char*>(str_span.data()), length};
+}
+
+static bool SafeCopyToEmu(Memory::MemoryManager& memory, u32 address, const u8* source,
+                          u64 source_size, u32 offset, u32 length)
+{
+  if (offset > source_size || length > source_size - offset)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Read overflow: offset=0x{:08x}, length={}, source_size={}",
+                  offset, length, source_size);
+    return false;
+  }
+
+  auto span = memory.GetSpanForAddress(address);
+  if (length > span.size())
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD,
+                  "GC-AM: Memory buffer too small: address=0x{:08x}, length={}, span={}", address,
+                  length, span.size());
+    return false;
+  }
+
+  memory.CopyToEmu(address, source + offset, length);
+  return true;
+}
+
+static bool SafeCopyFromEmu(Memory::MemoryManager& memory, u8* destination, u32 address,
+                            u64 destination_size, u32 offset, u32 length)
+{
+  if (offset > destination_size || length > destination_size - offset)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD,
+                  "GC-AM: Write overflow: offset=0x{:08x}, length={}, destination_size={}", offset,
+                  length, destination_size);
+    return false;
+  }
+
+  auto span = memory.GetSpanForAddress(address);
+  if (length > span.size())
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD,
+                  "GC-AM: Memory buffer too small: address=0x{:08x}, length={}, span={}", address,
+                  length, span.size());
+    return false;
+  }
+
+  memory.CopyFromEmu(destination + offset, address, length);
+  return true;
+}
+
+static GuestSocket socket_(int af, int type, int protocol)
+{
+  const auto guest_socket = GetAvailableGuestSocket();
+  if (guest_socket == INVALID_GUEST_SOCKET)
+    return INVALID_GUEST_SOCKET;
+
+  const s32 host_fd = socket(af, type, protocol);
+  if (host_fd < 0)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: failed to create socket ({})", Common::StrNetworkError());
+    return INVALID_GUEST_SOCKET;
+  }
+
+  Common::SetPlatformSocketOptions(host_fd);
+
+  s_sockets[u32(guest_socket)] = host_fd;
+  return guest_socket;
+}
+
+static GuestSocket accept_(int fd, sockaddr* addr, socklen_t* len)
+{
+  const auto guest_socket = GetAvailableGuestSocket();
+  if (guest_socket == INVALID_GUEST_SOCKET)
+    return INVALID_GUEST_SOCKET;
+
+  const s32 host_fd = accept(fd, addr, len);
+  if (host_fd < 0)
+    return INVALID_GUEST_SOCKET;
+
+  Common::SetPlatformSocketOptions(host_fd);
+
+  s_sockets[u32(guest_socket)] = host_fd;
+  return guest_socket;
 }
 
 static inline void PrintMBBuffer(u32 address, u32 length)
 {
-  auto& system = Core::System::GetInstance();
+  const auto& system = Core::System::GetInstance();
   auto& memory = system.GetMemory();
 
   for (u32 i = 0; i < length; i += 0x10)
   {
-    INFO_LOG_FMT(DVDINTERFACE, "GC-AM: {:08x} {:08x} {:08x} {:08x}", memory.Read_U32(address + i),
-                 memory.Read_U32(address + i + 4), memory.Read_U32(address + i + 8),
-                 memory.Read_U32(address + i + 12));
+    DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: {:08x} {:08x} {:08x} {:08x}", memory.Read_U32(address + i),
+                  memory.Read_U32(address + i + 4), memory.Read_U32(address + i + 8),
+                  memory.Read_U32(address + i + 12));
   }
 }
 
 void FirmwareMap(bool on)
 {
-  if (on)
-    s_firmwaremap = 1;
-  else
-    s_firmwaremap = 0;
+  s_firmware_map = on;
 }
 
 void InitKeys(u32 key_a, u32 key_b, u32 key_c)
 {
-  s_GCAM_key_a = key_a;
-  s_GCAM_key_b = key_b;
-  s_GCAM_key_c = key_c;
+  s_gcam_key_a = key_a;
+  s_gcam_key_b = key_b;
+  s_gcam_key_c = key_c;
 }
 
-void Init(void)
+static File::IOFile OpenOrCreateFile(const std::string& filename)
 {
-  memset(s_media_buffer, 0, sizeof(s_media_buffer));
-  memset(s_network_buffer, 0, sizeof(s_network_buffer));
-  memset(s_network_command_buffer, 0, sizeof(s_network_command_buffer));
-  memset(s_firmware, -1, sizeof(s_firmware));
-  memset(s_sockets, SOCKET_ERROR, sizeof(s_sockets));
+  // Try opening for read/write first
+  if (File::Exists(filename))
+    return File::IOFile(filename, "rb+");
 
-  s_segaboot = 0;
-  s_firmwaremap = 0;
+  // Create new file
+  return File::IOFile(filename, "wb+");
+}
+
+static void TestHwPhase2Callback(Core::System& system, u64 userdata, s64 cycles_late)
+{
+  const bool is_exec2 = (userdata != 0);
+  auto& response = is_exec2 ? s_exec2_last_response : s_exec1_last_response;
+
+  response.fill(0);
+  response[0] = 0x03020000;  // sub_cmd=0x02, cmd_class=0x03
+  response[1] = 2;           // testStatus = GOOD
+  response[2] = 100;         // checkProgress
+
+  DEBUG_LOG_FMT(AMMEDIABOARD,
+                "GC-AM: TestHardware phase 2 ({}): sending result response "
+                "(testStatus=2, checkProgress=100)",
+                is_exec2 ? "Execute2" : "Execute1");
+  ExpansionInterface::GenerateInterrupt(is_exec2 ? 0x10 : 0x04);
+}
+
+void Init()
+{
+  s_media_buffer_32.fill(0);
+  s_exec1_last_response.fill(0);
+  s_exec2_last_response.fill(0);
+  s_network_buffer.fill(0);
+  s_network_command_buffer.fill(0);
+  s_firmware.fill(-1);
+  s_sockets.fill(SOCKET_ERROR);
+  s_allnet_buffer.fill(0);
+  s_allnet_settings.fill(0);
+
+  s_game_modified_ip_address = {};
+  s_netconfig_read_pending = false;
+
+  auto& core_timing = Core::System::GetInstance().GetCoreTiming();
+  s_et_test_hw_phase2 = core_timing.RegisterEvent("AMMediaboardTestHwPhase2", TestHwPhase2Callback);
+
+  s_board_status = LoadingGameProgram;
+  s_load_progress = 80;
+
+  s_firmware_map = false;
+  s_test_menu = false;
+
+  s_last_error = SSC_SUCCESS;
+  s_next_valid_fd = FIRST_VALID_FD;
+
+  s_gcam_key_a = 0;
+  s_gcam_key_b = 0;
+  s_gcam_key_c = 0;
+
+  const std::string base_path = File::GetUserPath(D_TRIUSER_IDX);
+
+  s_netcfg = OpenOrCreateFile(base_path + "trinetcfg.bin");
+  s_netctrl = OpenOrCreateFile(base_path + "trinetctrl.bin");
+  s_extra = OpenOrCreateFile(base_path + "triextra.bin");
+  s_dimm = OpenOrCreateFile(base_path + "tridimm_" + SConfig::GetInstance().GetGameID() + ".bin");
+  s_backup = OpenOrCreateFile(base_path + "backup_" + SConfig::GetInstance().GetGameID() + ".bin");
+
+  if (!s_netcfg.IsOpen())
+    PanicAlertFmt("Failed to open/create: {}", base_path + "trinetcfg.bin");
+  if (!s_netctrl.IsOpen())
+    PanicAlertFmt("Failed to open/create: {}", base_path + "trinetctrl.bin");
+  if (!s_extra.IsOpen())
+    PanicAlertFmt("Failed to open/create: {}", base_path + "triextra.bin");
+  if (!s_dimm.IsOpen())
+    PanicAlertFmt("Failed to open/create: {}", base_path + "tridimm.bin");
+  if (!s_backup.IsOpen())
+    PanicAlertFmt("Failed to open/create: {}", base_path + "backup.bin");
+
+  // This is the firmware for the Triforce
+  const std::string sega_boot_filename = base_path + "segaboot.gcm";
+
+  if (!File::Exists(sega_boot_filename))
+  {
+    PanicAlertFmt("Failed to open segaboot.gcm({}), which is required for test menus.",
+                  sega_boot_filename.c_str());
+    return;
+  }
+
+  File::IOFile sega_boot(sega_boot_filename, "rb+");
+  if (!sega_boot.IsOpen())
+  {
+    PanicAlertFmt("Failed to read: {}", sega_boot_filename);
+    return;
+  }
+
+  const u64 length = std::min<u64>(sega_boot.GetSize(), sizeof(s_firmware));
+  sega_boot.ReadBytes(s_firmware.data(), length);
+
+  s_test_menu = true;
+}
+
+void InitDIMM(const DiscIO::Volume& volume)
+{
+  // Load game into RAM, like on the actual Triforce.
+  s_dimm_disc = DiscIO::CreateCachedBlobReader(volume.GetBlobReader().CopyReader());
+}
+
+static int PlatformPoll(std::span<WSAPOLLFD> pfds, std::chrono::milliseconds timeout)
+{
+#if defined(_WIN32)
+  return WSAPoll(pfds.data(), ULONG(pfds.size()), INT(timeout.count()));
+#else
+  return UnixUtil::RetryOnEINTR(poll, pfds.data(), pfds.size(), timeout.count());
+#endif
+}
+
+std::optional<ParsedIPRedirection> ParseIPRedirection(std::string_view str)
+{
+  // Everything after a space is the description.
+  const auto ip_pair_str = std::string_view{str.begin(), std::ranges::find(str, ' ')};
+
+  const auto parts = SplitStringIntoArray<2>(ip_pair_str, '=');
+  if (!parts.has_value())
+    return std::nullopt;
+
+  const bool have_description = ip_pair_str.size() != str.size();
+
+  return ParsedIPRedirection{
+      .original = (*parts)[0],
+      .replacement = (*parts)[1],
+      .description = have_description ? str.substr(ip_pair_str.size() + 1) : std::string_view{},
+  };
+}
+
+// Caller should check if it matches first!
+Common::IPv4Port IPRedirection::Apply(Common::IPv4Port subject) const
+{
+  // This logic could probably be better.
+  // Ranges of different sizes will be weird in general.
+
+  const auto replacement_first_ip_u32 = replacement.first.GetIPAddressValue();
+  const auto ip_count = 1u + u64(replacement.last.GetIPAddressValue()) - replacement_first_ip_u32;
+  const auto result_ip =
+      u32(replacement_first_ip_u32 +
+          ((subject.GetIPAddressValue() - original.first.GetIPAddressValue()) % ip_count));
+
+  subject.ip_address = std::bit_cast<Common::IPAddress>(Common::BigEndianValue{result_ip});
+
+  const auto replacement_first_port_u16 = replacement.first.GetPortValue();
+  const auto port_count = 1u + u32(replacement.last.GetPortValue()) - replacement_first_port_u16;
+
+  // If the replacement includes all ports then we don't alter the port.
+  // This allows "10.0.0.1:80-88=10.0.0.2" to have the expected behavior.
+  if (port_count != 65536u)
+  {
+    const auto result_port_u16 =
+        u16(replacement_first_port_u16 +
+            ((subject.GetPortValue() - original.first.GetPortValue()) % port_count));
+    subject.port = std::bit_cast<u16>(Common::BigEndianValue{result_port_u16});
+  }
+
+  return subject;
+}
+
+Common::IPv4Port IPRedirection::Reverse(Common::IPv4Port subject) const
+{
+  // Low effort implementation..
+  return IPRedirection{.original = replacement, .replacement = original}.Apply(subject);
+}
+
+std::string IPRedirection::ToString() const
+{
+  return fmt::format("{}={}", original.ToString(), replacement.ToString());
+}
+
+IPRedirections GetIPRedirections()
+{
+  IPRedirections result;
+
+  const auto ip_redirections_str = Config::Get(Config::MAIN_TRIFORCE_IP_REDIRECTIONS);
+  for (auto&& ip_pair : ip_redirections_str | std::views::split(','))
+  {
+    const auto ip_pair_str = std::string_view{ip_pair};
+    const auto parts = ParseIPRedirection(ip_pair_str);
+    if (parts.has_value())
+    {
+      const auto original = Common::StringToIPv4PortRange(parts->original);
+      const auto replacement = Common::StringToIPv4PortRange(parts->replacement);
+
+      if (original.has_value() && replacement.has_value())
+      {
+        result.emplace_back(*original, *replacement);
+        continue;
+      }
+
+      ERROR_LOG_FMT(AMMEDIABOARD, "Bad IP redirection string: {}", ip_pair_str);
+    }
+  }
+
+  return result;
+}
+
+static std::optional<Common::IPv4Port> AdjustIPv4PortFromConfig(Common::IPv4Port subject)
+{
+  // TODO: We should parse this elsewhere to avoid repeated string manipulations.
+  for (auto&& redirection : GetIPRedirections())
+  {
+    if (redirection.original.IsMatch(subject))
+      return redirection.Apply(subject);
+  }
+
+  return std::nullopt;
+}
+
+static std::optional<Common::IPv4Port> ReverseAdjustIPv4PortFromConfig(Common::IPv4Port subject)
+{
+  // TODO: We should parse this elsewhere to avoid repeated string manipulations.
+  for (auto&& redirection : GetIPRedirections())
+  {
+    if (redirection.replacement.IsMatch(subject))
+      return redirection.Reverse(subject);
+  }
+
+  return std::nullopt;
+}
+
+// Ports are in host byte order.
+static bool BindEphemeralPort(SOCKET host_socket, Common::IPAddress ip_address,
+                              u16 first_port_value, u16 last_port_value, u32 attempt_count)
+{
+  std::mt19937 rng(u32(Clock::now().time_since_epoch().count()));
+  std::uniform_int_distribution<u16> port_distribution{first_port_value, last_port_value};
+
+  sockaddr_in addr = {
+      .sin_family = AF_INET,
+      .sin_addr = std::bit_cast<in_addr>(ip_address),
+  };
+
+  while (attempt_count-- != 0)
+  {
+    const u16 port_value = port_distribution(rng);
+
+    addr.sin_port = htons(port_value);
+
+    const auto bind_result = bind(host_socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    const int bind_err = WSAGetLastError();
+
+    INFO_LOG_FMT(AMMEDIABOARD, "BindEphemeralPort: bind ({}:{}) = {} ({})",
+                 Common::IPAddressToString(ip_address), port_value, bind_result,
+                 Common::DecodeNetworkError(bind_err));
+
+    if (bind_result == 0)
+      return true;
+  }
+
+  return false;
+}
+
+static s32 NetDIMMConnect(GuestSocket guest_socket, const GuestSocketAddress& guest_addr)
+{
+  INFO_LOG_FMT(AMMEDIABOARD, "NetDIMMConnect: {}:{}",
+               Common::IPAddressToString(guest_addr.ip_address), ntohs(guest_addr.port));
+
+  sockaddr_in addr{
+      .sin_family = guest_addr.ip_family,
+  };
+
+  // Adjust destination IP and port.
+  const auto adjusted_ipv4port = AdjustIPv4PortFromConfig({guest_addr.ip_address, guest_addr.port});
+  if (adjusted_ipv4port.has_value())
+  {
+    addr.sin_addr = std::bit_cast<in_addr>(adjusted_ipv4port->ip_address);
+    addr.sin_port = adjusted_ipv4port->port;
+
+    INFO_LOG_FMT(AMMEDIABOARD, "NetDIMMConnect: Redirecting to: {}:{}",
+                 Common::IPAddressToString(adjusted_ipv4port->ip_address),
+                 ntohs(adjusted_ipv4port->port));
+  }
+  else
+  {
+    addr.sin_addr = std::bit_cast<in_addr>(guest_addr.ip_address);
+    addr.sin_port = guest_addr.port;
+  }
+
+  const auto host_socket = GetHostSocket(guest_socket);
+
+  // See if we have a redirection for the game modified IP.
+  // If so, adjust the source IP by binding the socket.
+  const auto adjusted_source_ipv4port = AdjustIPv4PortFromConfig({s_game_modified_ip_address, 0});
+  if (adjusted_source_ipv4port.has_value())
+  {
+    // FYI: We don't handle the situation if games bind outgoing TCP themselves.
+    // But I think that's unlikely.
+
+    const u16 first_port_value = adjusted_source_ipv4port->GetPortValue();
+
+    // If port zero is included then we don't care about the port number.
+    const bool use_any_port = first_port_value == 0;
+    const u32 attempt_count = use_any_port ? 1 : 10;
+
+    // TODO: Handle the range properly. AdjustIPv4PortFromConfig should return a port range.
+    // This magic 999 is here just to match our default config..
+    const u16 last_port_value = use_any_port ? 0 : first_port_value + 999;
+
+    const auto bind_result = BindEphemeralPort(host_socket, adjusted_source_ipv4port->ip_address,
+                                               first_port_value, last_port_value, attempt_count);
+
+    if (!bind_result)
+    {
+      s_last_error = SOCKET_ERROR;
+      return SOCKET_ERROR;
+    }
+  }
+
+  // Set socket to non-blocking
+  {
+    u_long val = 1;
+    ioctlsocket(host_socket, FIONBIO, &val);
+  }
+  // Restore blocking mode
+  Common::ScopeGuard guard{[&] {
+    u_long val = 0;
+    ioctlsocket(host_socket, FIONBIO, &val);
+  }};
+
+  const int connect_result =
+      connect(host_socket, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  const int err = WSAGetLastError();
+
+  INFO_LOG_FMT(AMMEDIABOARD_NET, "NetDIMMConnect: connect( {}({}), ({},{}:{}) ):{} ({})",
+               host_socket, u32(guest_socket), addr.sin_family, inet_ntoa(addr.sin_addr),
+               Common::swap16(addr.sin_port), connect_result, err);
+
+  if (connect_result == 0) [[unlikely]]
+  {
+    // Immediate success.
+    s_last_error = SSC_SUCCESS;
+    return 0;
+  }
+
+  if (err != WSAEWOULDBLOCK)
+  {
+    // Immediate failure (e.g. WSAECONNREFUSED)
+    WARN_LOG_FMT(AMMEDIABOARD, "NetDIMMConnect: connect: {} ({})", err,
+                 Common::DecodeNetworkError(err));
+
+    s_last_error = SOCKET_ERROR;
+    return SOCKET_ERROR;
+  }
+
+  WSAPOLLFD pfds[1]{{.fd = host_socket, .events = POLLOUT}};
+
+  // TODO: Possible race between this socket's SetTimeOuts and others'
+  const auto timeout =
+      duration_cast<std::chrono::milliseconds>(std::chrono::microseconds{s_timeouts[0]});
+
+  // TODO: Might block if timeout is too big
+  const int poll_result = PlatformPoll(pfds, timeout);
+
+  if (poll_result < 0) [[unlikely]]
+  {
+    // Poll failure.
+    ERROR_LOG_FMT(AMMEDIABOARD, "NetDIMMConnect: PlatformPoll: {}", Common::StrNetworkError());
+
+    s_last_error = SOCKET_ERROR;
+    return SOCKET_ERROR;
+  }
+
+  if ((pfds[0].revents & (POLLOUT | POLLERR)) == 0)
+  {
+    // Timeout.
+    s_last_error = SSC_EWOULDBLOCK;
+    return SOCKET_ERROR;
+  }
+
+  int so_error = 0;
+  socklen_t optlen = sizeof(so_error);
+  const int getsockopt_result =
+      getsockopt(host_socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &optlen);
+
+  if (getsockopt_result != 0) [[unlikely]]
+  {
+    // getsockopt failure.
+    ERROR_LOG_FMT(AMMEDIABOARD, "NetDIMMConnect: getsockopt: {}", Common::StrNetworkError());
+  }
+  else if (so_error == 0)
+  {
+    INFO_LOG_FMT(AMMEDIABOARD_NET, "NetDIMMConnect: connect( {}({}) ) succeeded", host_socket,
+                 u32(guest_socket));
+    s_last_error = SSC_SUCCESS;
+    return 0;
+  }
+
+  ERROR_LOG_FMT(AMMEDIABOARD_NET, "NetDIMMConnect: connect( {}({}) ) failed with error {}: {}",
+                host_socket, u32(guest_socket), so_error, Common::DecodeNetworkError(so_error));
+  s_last_error = SOCKET_ERROR;
+  return SOCKET_ERROR;
+}
+
+static GuestSocket NetDIMMAccept(GuestSocket guest_socket, u8* guest_addr_ptr,
+                                 u8* guest_addrlen_ptr)
+{
+  // Either both parameters should be provided, or neither.
+  if ((guest_addr_ptr != nullptr) != (guest_addrlen_ptr != nullptr))
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "NetDIMMAccept: bad parmeters");
+
+    // TODO: Not hardware tested.
+    s_last_error = SSC_EFAULT;
+    return INVALID_GUEST_SOCKET;
+  }
+
+  const auto host_socket = GetHostSocket(guest_socket);
+  WSAPOLLFD pfds[1]{{.fd = host_socket, .events = POLLIN}};
+
+  // FYI: Currently using a 0ms timeout to make accept calls always non-blocking.
+  constexpr auto timeout = std::chrono::milliseconds{0};
+
+  DEBUG_LOG_FMT(AMMEDIABOARD, "NetDIMMAccept: {}({})", host_socket, int(guest_socket));
+
+  const int poll_result = PlatformPoll(pfds, timeout);
+
+  if (poll_result < 0) [[unlikely]]
+  {
+    // Poll failure.
+    ERROR_LOG_FMT(AMMEDIABOARD, "NetDIMMAccept: PlatformPoll: {}", Common::StrNetworkError());
+
+    s_last_error = SOCKET_ERROR;
+    return INVALID_GUEST_SOCKET;
+  }
+
+  if ((pfds[0].revents & POLLIN) == 0)
+  {
+    // Timeout.
+    DEBUG_LOG_FMT(AMMEDIABOARD, "NetDIMMAccept: Timeout.");
+
+    s_last_error = SSC_EWOULDBLOCK;
+    return INVALID_GUEST_SOCKET;
+  }
+
+  sockaddr_in addr;
+  socklen_t addrlen = sizeof(addr);
+  const auto client_sock = accept_(host_socket, reinterpret_cast<sockaddr*>(&addr), &addrlen);
+
+  if (client_sock == INVALID_GUEST_SOCKET)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD, "AMMBCommandAccept: accept( {}({}) ) failed: {}", host_socket,
+                  int(guest_socket), Common::StrNetworkError());
+    s_last_error = SOCKET_ERROR;
+    return INVALID_GUEST_SOCKET;
+  }
 
   s_last_error = SSC_SUCCESS;
 
-  s_GCAM_key_a = 0;
-  s_GCAM_key_b = 0;
-  s_GCAM_key_c = 0;
+  NOTICE_LOG_FMT(AMMEDIABOARD, "AMMBCommandAccept: {}:{}",
+                 Common::IPAddressToString(std::bit_cast<Common::IPAddress>(addr.sin_addr)),
+                 ntohs(addr.sin_port));
 
-  std::string netcfg_Filename(File::GetUserPath(D_TRIUSER_IDX) + "trinetcfg.bin");
-  if (File::Exists(netcfg_Filename))
+  if (guest_addr_ptr == nullptr)
+    return client_sock;
+
+  GuestSocketAddress guest_addr{
+      .ip_family = u8(addr.sin_family),
+      .port = addr.sin_port,
+      .ip_address = std::bit_cast<Common::IPAddress>(addr.sin_addr),
+  };
+
+  if (const auto adjusted_ipv4port =
+          ReverseAdjustIPv4PortFromConfig({guest_addr.ip_address, guest_addr.port}))
   {
-    s_netcfg = new File::IOFile(netcfg_Filename, "rb+");
+    guest_addr.ip_address = adjusted_ipv4port->ip_address;
+    guest_addr.port = adjusted_ipv4port->port;
+
+    NOTICE_LOG_FMT(AMMEDIABOARD, "AMMBCommandAccept: Translating result to: {}:{}",
+                   Common::IPAddressToString(guest_addr.ip_address), ntohs(guest_addr.port));
+  }
+
+  const auto write_size =
+      std::min<u32>(Common::BitCastPtr<u32>(guest_addrlen_ptr), sizeof(guest_addr));
+
+  // Write out the addr.
+  std::memcpy(guest_addr_ptr, &guest_addr, write_size);
+
+  // Write out the addrlen.
+  *guest_addrlen_ptr = sizeof(guest_addr);
+
+  return client_sock;
+}
+
+static Common::IPv4Port GetAdjustedBindIPv4Port(Common::IPv4Port socket_addr)
+{
+  auto considered_ipv4 = socket_addr;
+
+  if (std::bit_cast<u32>(considered_ipv4.ip_address) == INADDR_ANY)
+  {
+    // Because the game is binding to "0.0.0.0",
+    //  use the "game modified" IP for redirection purposes.
+    // If no redirection applies, then we still bind "0.0.0.0".
+    considered_ipv4.ip_address = s_game_modified_ip_address;
+    INFO_LOG_FMT(AMMEDIABOARD, "GetAdjustedBindIPv4Port: Considering game modified IP: {}",
+                 Common::IPAddressToString(s_game_modified_ip_address));
+  }
+
+  if (const auto adjusted_ipv4 = AdjustIPv4PortFromConfig(considered_ipv4))
+  {
+    socket_addr = *adjusted_ipv4;
+    INFO_LOG_FMT(AMMEDIABOARD, "GetAdjustedBindIPv4Port: Redirecting to: {}:{}",
+                 Common::IPAddressToString(socket_addr.ip_address), ntohs(socket_addr.port));
+  }
+
+  return socket_addr;
+}
+
+static u32 NetDIMMBind(GuestSocket guest_socket, const GuestSocketAddress& guest_addr)
+{
+  const auto host_socket = GetHostSocket(guest_socket);
+
+  NOTICE_LOG_FMT(AMMEDIABOARD, "NetDIMMBind: {}({}) {}, {}, {}:{}", host_socket, int(guest_socket),
+                 guest_addr.unknown_value, guest_addr.ip_family,
+                 Common::IPAddressToString(guest_addr.ip_address), ntohs(guest_addr.port));
+
+  const auto adjusted_ipv4port = GetAdjustedBindIPv4Port({guest_addr.ip_address, guest_addr.port});
+
+  sockaddr_in addr{
+      .sin_family = guest_addr.ip_family,
+      .sin_port = adjusted_ipv4port.port,
+      .sin_addr = std::bit_cast<in_addr>(adjusted_ipv4port.ip_address),
+  };
+
+  const int bind_result = bind(host_socket, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  const int err = WSAGetLastError();
+
+  INFO_LOG_FMT(AMMEDIABOARD_NET, "NetDIMMBind: bind( {}({}), ({},{}:{}) ):{}", host_socket,
+               u32(guest_socket), addr.sin_family,
+               Common::IPAddressToString(adjusted_ipv4port.ip_address),
+               Common::swap16(adjusted_ipv4port.port), bind_result);
+
+  if (bind_result < 0)
+  {
+    const auto msg = fmt::format("Failed to bind socket {}:{}",
+                                 Common::IPAddressToString(adjusted_ipv4port.ip_address),
+                                 ntohs(adjusted_ipv4port.port));
+    ERROR_LOG_FMT(AMMEDIABOARD, "NetDIMMBind: {} with error {}: {}", msg, err,
+                  Common::DecodeNetworkError(err));
+    OSD::AddMessage(msg, OSD::Duration::SHORT, OSD::Color::RED);
+  }
+
+  return bind_result;
+}
+
+static void AMMBCommandRecv(u32 parameter_offset)
+{
+  const auto fd = GetHostSocket(GuestSocket(s_media_buffer_32[parameter_offset]));
+  const u32 off = s_media_buffer_32[parameter_offset + 1];
+  u32 len = s_media_buffer_32[parameter_offset + 2];
+
+  const auto data_span = GetSpanForMediaboardAddress(off);
+  if (data_span.size() < len)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandRecv: Bad data offset or length: off={:08x} len={}",
+                  off, len);
+    len = 0;
+  }
+
+  // TODO: Might be blocking depending on the timeout (see SetTimeouts command).
+  const int ret = recv(fd, reinterpret_cast<char*>(data_span.data()), len, 0);
+  const int err = WSAGetLastError();
+
+  if (ret < 0 && err != WSAEWOULDBLOCK)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: recv( {}, 0x{:08x}, {} ) failed with error {}: {}", fd,
+                  off, len, err, Common::DecodeNetworkError(err));
+  }
+  else if (ret == 0)
+  {
+    INFO_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: recv( {}, 0x{:08x}, {} ):0 shutdown received", fd, off,
+                 len);
   }
   else
   {
-    s_netcfg = new File::IOFile(netcfg_Filename, "wb+");
-  }
-  if (!s_netcfg)
-  {
-    PanicAlertFmt("Failed to open/create:{0}", netcfg_Filename);
+    DEBUG_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: recv( {}, 0x{:08x}, {} ):{} {}", fd, off, len, ret,
+                  err);
   }
 
-  std::string netctrl_Filename(File::GetUserPath(D_TRIUSER_IDX) + "trinetctrl.bin");
-  if (File::Exists(netctrl_Filename))
+  s_media_buffer[1] = s_media_buffer[8];
+  s_media_buffer_32[1] = ret;
+}
+
+static void AMMBCommandSend(u32 parameter_offset)
+{
+  const auto guest_socket = GuestSocket(s_media_buffer_32[parameter_offset]);
+  const auto fd = GetHostSocket(guest_socket);
+  const u32 off = s_media_buffer_32[parameter_offset + 1];
+  u32 len = s_media_buffer_32[parameter_offset + 2];
+
+  const auto data_span = GetSpanForMediaboardAddress(off);
+  if (data_span.size() < len)
   {
-    s_netctrl = new File::IOFile(netctrl_Filename, "rb+");
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandSend: Bad data offset or length: off={:08x} len={}",
+                  off, len);
+    len = 0;
+  }
+
+  // TODO: Might be blocking depending on the timeout (see SetTimeouts command).
+  const int ret = send(fd, reinterpret_cast<char*>(data_span.data()), len, SEND_FLAGS);
+  const int err = WSAGetLastError();
+
+  if (ret < 0 && err != WSAEWOULDBLOCK)
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: send( {}({}), 0x{:08x}, {} ) failed with error {}: {}",
+                  fd, u32(guest_socket), off, len, err, Common::DecodeNetworkError(err));
   }
   else
   {
-    s_netctrl = new File::IOFile(netctrl_Filename, "wb+");
+    DEBUG_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: send( {}({}), 0x{:08x}, {} ): {} {}", fd,
+                  u32(guest_socket), off, len, ret, err);
   }
 
-  std::string extra_Filename(File::GetUserPath(D_TRIUSER_IDX) + "triextra.bin");
-  if (File::Exists(extra_Filename))
+  s_media_buffer[1] = s_media_buffer[8];
+  s_media_buffer_32[1] = ret;
+}
+
+static void AMMBCommandSocket(u32 parameter_offset)
+{
+  // Protocol is not sent (determined automatically).
+  const u32 domain = s_media_buffer_32[parameter_offset];
+  const u32 type = s_media_buffer_32[parameter_offset + 1];
+
+  const GuestSocket guest_socket = socket_(int(domain), int(type), 0);
+
+  NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: socket( {}, {} ):{}", domain, type, u32(guest_socket));
+
+  s_media_buffer[1] = 0;
+  s_media_buffer_32[1] = u32(guest_socket);
+}
+
+static void AMMBCommandClosesocket(u32 parameter_offset)
+{
+  const auto guest_socket = GuestSocket(s_media_buffer_32[parameter_offset]);
+  const auto fd = GetHostSocket(guest_socket);
+
+  const int ret = closesocket(fd);
+
+  NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: closesocket( {}({}) ):{}", fd, u32(guest_socket), ret);
+
+  if (u32(guest_socket) < std::size(s_sockets))
+    s_sockets[u32(guest_socket)] = SOCKET_ERROR;
+
+  s_media_buffer_32[1] = ret;
+  s_last_error = SSC_SUCCESS;
+}
+
+static void AMMBCommandConnect(u32 parameter_offset)
+{
+  const auto guest_socket = GuestSocket(s_media_buffer_32[parameter_offset + 0]);
+  const u32 addr_offset = s_media_buffer_32[parameter_offset + 1];
+  const u32 len = s_media_buffer_32[parameter_offset + 2];
+
+  GuestSocketAddress addr;
+
+  if (len != sizeof(addr))
   {
-    s_extra = new File::IOFile(extra_Filename, "rb+");
-  }
-  else
-  {
-    s_extra = new File::IOFile(extra_Filename, "wb+");
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandConnect: Unexpected length: {}", len);
+    return;
   }
 
-  std::string dimm_Filename(File::GetUserPath(D_TRIUSER_IDX) + "tridimm_" +
-                            SConfig::GetInstance().GetGameID().c_str() + ".bin");
-  if (File::Exists(dimm_Filename))
+  const auto addr_span = GetSpanForMediaboardAddress(addr_offset);
+  if (addr_span.size() < sizeof(addr))
   {
-    s_dimm = new File::IOFile(dimm_Filename, "rb+");
-  }
-  else
-  {
-    s_dimm = new File::IOFile(dimm_Filename, "wb+");
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandConnect: Bad address offset: {:08x}", addr_offset);
+    return;
   }
 
-  std::string backup_Filename(File::GetUserPath(D_TRIUSER_IDX) + "backup_" +
-                              SConfig::GetInstance().GetGameID().c_str() + ".bin");
-  if (File::Exists(backup_Filename))
-  {
-    s_backup = new File::IOFile(backup_Filename, "rb+");
-  }
-  else
-  {
-    s_backup = new File::IOFile(backup_Filename, "wb+");
-  }
+  memcpy(&addr, addr_span.data(), sizeof(addr));
 
-  // This is the firmware for the Triforce
-  std::string sega_boot_Filename(File::GetSysDirectory() + TRI_SYS_DIR + DIR_SEP + "segaboot.gcm");
-  if (File::Exists(sega_boot_Filename))
+  const int ret = NetDIMMConnect(guest_socket, addr);
+
+  s_media_buffer[1] = s_media_buffer[8];
+  s_media_buffer_32[1] = ret;
+}
+
+static void AMMBCommandAccept(u32 parameter_offset)
+{
+  const auto guest_socket = GuestSocket(s_media_buffer_32[parameter_offset]);
+  const u32 addr_off = s_media_buffer_32[parameter_offset + 1];
+  const u32 addrlen_off = s_media_buffer_32[parameter_offset + 2];
+
+  const auto addrlen_span = GetSpanForMediaboardAddress(addrlen_off);
+
+  u8* addr_ptr{};
+  u8* addrlen_ptr{};
+
+  if (addrlen_span.size() >= sizeof(u32))
   {
-    File::IOFile* sega_boot = new File::IOFile(sega_boot_Filename, "rb+");
-    if (sega_boot)
+    addrlen_ptr = addrlen_span.data();
+    const u32 addrlen = Common::BitCastPtr<u32>(addrlen_ptr);
+
+    const auto addr_span = GetSpanForMediaboardAddress(addr_off);
+    if (addr_span.size() >= addrlen)
     {
-      u64 length = sega_boot->GetSize();
-      if (length >= sizeof(s_firmware))
-      {
-        length = sizeof(s_firmware);
-      }
-      sega_boot->ReadBytes(s_firmware, length);
-      sega_boot->Close();
+      addr_ptr = addr_span.data();
+    }
+    else
+    {
+      ERROR_LOG_FMT(AMMEDIABOARD_NET,
+                    "AMMBCommandAccept: Bad address offset or addrlen: off={:08x} len={}", addr_off,
+                    addrlen);
     }
   }
-  else
-  {
-    PanicAlertFmt("Failed to open segaboot.gcm, which is required for test menus.");
-  }
+
+  const auto accept_result = NetDIMMAccept(guest_socket, addr_ptr, addrlen_ptr);
+
+  s_media_buffer_32[1] = u32(accept_result);
 }
 
-u8* InitDIMM(u32 size)
+static void AMMBCommandBind()
 {
-  if (!s_dimm_disc)
+  const auto guest_socket = GuestSocket(s_media_buffer_32[2]);
+  const u32 addr_offset = s_media_buffer_32[3];
+  const u32 len = s_media_buffer_32[4];
+
+  GuestSocketAddress guest_addr;
+
+  if (len != sizeof(guest_addr))
   {
-    s_dimm_disc = new u8[size];
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandBind: Unexpected length: {}", len);
+    return;
   }
-  s_firmwaremap = 0;
-  return s_dimm_disc;
+
+  const auto addr_span = GetSpanForMediaboardAddress(addr_offset);
+  if (addr_span.size() < sizeof(guest_addr))
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandBind: Bad address offset: {:08x}", addr_offset);
+    return;
+  }
+
+  memcpy(&guest_addr, addr_span.data(), sizeof(guest_addr));
+
+  const auto bind_result = NetDIMMBind(guest_socket, guest_addr);
+
+  s_media_buffer_32[1] = bind_result;
+  s_last_error = SSC_SUCCESS;
 }
 
-static s32 NetDIMMAccept(int fd, struct sockaddr* addr, int* len)
+static void FillPollFdsFromGuestFdSet(std::span<WSAPOLLFD> pfds, u32 guest_fds_offset,
+                                      short requested_events)
 {
-  int ret = 0;
-  int err = 0;
+  if (guest_fds_offset == 0)
+    return;
 
-  u_long val = 1;
-  ioctlsocket(fd, FIONBIO, &val);
+  GuestFdSet guest_fds;
 
-  ret = accept_(fd, addr, len);
-  err = WSAGetLastError();
-
-  val = 0;
-  ioctlsocket(fd, FIONBIO, &val);
-
-  if (ret == SOCKET_ERROR)
+  const auto guest_fds_span = GetSpanForMediaboardAddress(guest_fds_offset);
+  if (guest_fds_span.size() < sizeof(guest_fds))
   {
-    if (err == WSAEWOULDBLOCK)
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "Bad FDSET offset: {:08x}", guest_fds_offset);
+    return;
+  }
+
+  std::memcpy(&guest_fds, guest_fds_span.data(), sizeof(guest_fds));
+
+  u32 index = 0;
+  for (auto& pfd : pfds)
+  {
+    const auto guest_socket = GuestSocket(index);
+    if (guest_fds.IsFdSet(guest_socket))
     {
-      s_last_error = SSC_EWOULDBLOCK;
+      pfd.fd = GetHostSocket(guest_socket);
+      pfd.events |= requested_events;
+    }
 
-      fd_set readfds, errfds;
+    ++index;
+  }
+}
 
-      timeval timeout;
-      timeout.tv_sec = 0;
-      timeout.tv_usec = 20;
+static void WriteGuestFdSetFromPollFds(u32 guest_fds_offset, std::span<const WSAPOLLFD> fds,
+                                       short returned_events)
+{
+  if (guest_fds_offset == 0)
+    return;
 
-      FD_ZERO(&readfds);
-      FD_ZERO(&errfds);
+  GuestFdSet guest_fds;
 
-      FD_SET(fd, &readfds);
-      FD_SET(fd, &errfds);
+  const auto guest_fds_span = GetSpanForMediaboardAddress(guest_fds_offset);
+  if (guest_fds_span.size() < sizeof(guest_fds))
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "Bad FDSET offset: {:08x}", guest_fds_offset);
+    return;
+  }
 
-      ret = select(fd, &readfds, nullptr, &errfds, &timeout);
-      if (ret < 0)
-      {
-        err = WSAGetLastError();
-      }
-      else
-      {
-        if (FD_ISSET(fd, &readfds))
-        {
-          s_last_error = SSC_SUCCESS;
-          ret = accept_(fd, addr, len);
-        }
-        else
-        {
-          ret = SOCKET_ERROR;
-        }
-      }
+  for (const auto& fd : fds)
+  {
+    if ((fd.revents & returned_events) == 0)
+      continue;
+
+    const auto guest_socket = GetGuestSocket(fd.fd);
+    if (guest_socket == INVALID_GUEST_SOCKET)
+      continue;
+
+    guest_fds.SetFd(guest_socket);
+  }
+
+  std::ranges::copy(Common::AsU8Span(guest_fds), guest_fds_span.data());
+}
+
+static void AMMBCommandSelect(u32 parameter_offset)
+{
+  u32 nfds = int(s_media_buffer_32[parameter_offset]);
+  const u32 readfds_offset = s_media_buffer_32[parameter_offset + 1];
+  const u32 writefds_offset = s_media_buffer_32[parameter_offset + 2];
+  const u32 exceptfds_offset = s_media_buffer_32[parameter_offset + 3];
+  const u32 timeout_offset = s_media_buffer_32[parameter_offset + 4];
+
+  // Games sometimes send 256 (the bit size of GuestFdSet).
+  nfds = std::min<u32>(nfds, std::size(s_sockets));
+
+  std::chrono::milliseconds timeout{-1};
+  if (timeout_offset != 0)
+  {
+    const auto guest_timeout_span = GetSpanForMediaboardAddress(timeout_offset);
+
+    TimeVal guest_timeout;
+
+    if (guest_timeout_span.size() < sizeof(guest_timeout))
+    {
+      ERROR_LOG_FMT(AMMEDIABOARD_NET, "AMMBCommandSelect: Bad timeout offset: {:08x}",
+                    timeout_offset);
+    }
+    else
+    {
+      std::memcpy(&guest_timeout, guest_timeout_span.data(), sizeof(guest_timeout));
+
+      timeout = duration_cast<std::chrono::milliseconds>(
+          std::chrono::seconds(guest_timeout.seconds) +
+          std::chrono::microseconds(guest_timeout.microseconds));
     }
   }
-  else
+
+  if (timeout < std::chrono::milliseconds{})
   {
-    s_last_error = SSC_SUCCESS;
+    // TODO: We should have a way to break out of any timeout on shutdown.
+    // e.g. include a "wakeup" socket in each `poll` call.
+    WARN_LOG_FMT(AMMEDIABOARD, "AMMBCommandSelect: Infinite timout!");
   }
 
-  return ret;
+  DEBUG_LOG_FMT(AMMEDIABOARD_NET,
+                "GC-AM: select( {}, 0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x} ) timeout={}", nfds,
+                readfds_offset, writefds_offset, exceptfds_offset, timeout_offset, timeout.count());
+
+  // Fill with the host sockets for each guest socket less-than `nfds` in each GuestFdSet.
+  std::vector<WSAPOLLFD> pollfds(nfds, WSAPOLLFD{.fd = INVALID_SOCKET});
+
+  FillPollFdsFromGuestFdSet(pollfds, readfds_offset, POLLIN);
+  FillPollFdsFromGuestFdSet(pollfds, writefds_offset, POLLOUT);
+  FillPollFdsFromGuestFdSet(pollfds, exceptfds_offset, POLLPRI);
+
+  // Erase "INVALID" entries and also entries that weren't in any GuestFdSet.
+  std::erase_if(pollfds, [](const WSAPOLLFD& fd) { return fd.fd == INVALID_SOCKET; });
+
+  // TODO: There may be some edge cases where
+  // poll's (POLLIN,POLLOUT,POLLPRI) don't map 1:1 with select's (readfds,writefds,exceptfds).
+
+  DEBUG_LOG_FMT(AMMEDIABOARD, "AMMBCommandSelect: Polling with socket count: {}", pollfds.size());
+
+  const int ret = PlatformPoll(pollfds, timeout);
+
+  if (ret >= 0)
+  {
+    WriteGuestFdSetFromPollFds(readfds_offset, pollfds, POLLIN);
+    WriteGuestFdSetFromPollFds(writefds_offset, pollfds, POLLOUT);
+    WriteGuestFdSetFromPollFds(exceptfds_offset, pollfds, POLLPRI);
+    DEBUG_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: select result: {}", ret);
+  }
+  else
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: select failed: {} ({})", ret,
+                  Common::StrNetworkError());
+  }
+
+  s_media_buffer[1] = 0;
+  s_media_buffer_32[1] = ret;
 }
 
-static s32 NetDIMMConnect(int fd, struct sockaddr_in* addr, int len)
+static void AMMBCommandSetSockOpt(u32 parameter_offset)
 {
-  // CyCraft Connect IP, change to localhost
-  if (addr->sin_addr.s_addr == inet_addr("192.168.11.111"))
+  const auto fd = GetHostSocket(GuestSocket(s_media_buffer_32[parameter_offset]));
+  const int level = static_cast<int>(s_media_buffer_32[parameter_offset + 1]);
+  const int optname = static_cast<int>(s_media_buffer_32[parameter_offset + 2]);
+  const u32 optval_offset = s_media_buffer_32[parameter_offset + 3];
+  const u32 optlen = s_media_buffer_32[parameter_offset + 4];
+
+  const auto optval_span = GetSpanForMediaboardAddress(optval_offset);
+  if (optval_span.size() < optlen)
   {
-    addr->sin_addr.s_addr = inet_addr("127.0.0.1");
+    ERROR_LOG_FMT(AMMEDIABOARD_NET,
+                  "AMMBCommandSetSockOpt: Bad optval offset or length: off={:08x} len={}",
+                  optval_offset, optlen);
+    return;
   }
 
-  // NAMCO Camera ( IPs are: 192.168.29.104-108 )
-  if ((addr->sin_addr.s_addr & 0xFFFFFF00) == 0xC0A81D00)
+  const char* optval = reinterpret_cast<char*>(optval_span.data());
+
+  // TODO: Ensure parameters are compatible with host's setsockopt
+  const int ret = setsockopt(fd, level, optname, optval, optlen);
+  const int err = WSAGetLastError();
+
+  NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: setsockopt( {:d}, {:04x}, {}, {:p}, {} ):{:d} ({})", fd,
+                 level, optname, optval, optlen, ret, err);
+
+  s_media_buffer[1] = s_media_buffer[8];
+  s_media_buffer_32[1] = ret;
+}
+
+static void AMMBCommandModifyMyIPaddr(u32 parameter_offset)
+{
+  const u32 ip_address_offset = s_media_buffer_32[parameter_offset];
+  const auto ip_address_str = GetSafeString(ip_address_offset, MAX_IPV4_STRING_LENGTH);
+
+  NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: modifyMyIPaddr({})", ip_address_str);
+
+  if (const auto parse_result = Common::StringToIPv4PortRange(ip_address_str))
+    s_game_modified_ip_address = parse_result->first.ip_address;
+}
+
+static void FileWriteData(Memory::MemoryManager& memory, File::IOFile* file, u32 seek_pos,
+                          u32 address, std::size_t length)
+{
+  auto span = memory.GetSpanForAddress(address);
+  if (length <= span.size())
   {
-    addr->sin_addr.s_addr = inet_addr("127.0.0.1");
-    addr->sin_family = htons(AF_INET);  // fix family?
-    s_namco_cam = fd;
-  }
-
-  // Key of Avalon Client
-  if (addr->sin_addr.s_addr == inet_addr("192.168.13.1"))
-  {
-    addr->sin_addr.s_addr = inet_addr("127.0.0.1");
-  }
-
-  addr->sin_family = Common::swap16(addr->sin_family);
-  //*(u32*)(&addr.sin_addr) = Common::swap32(*(u32*)(&addr.sin_addr));
-
-  u_long val = 1;
-  ioctlsocket(fd, FIONBIO, &val);
-
-  int ret = connect(fd, (const sockaddr*)addr, len);
-  int err = WSAGetLastError();
-
-  val = 0;
-  ioctlsocket(fd, FIONBIO, &val);
-
-  if (ret == SOCKET_ERROR)
-  {
-    if (err == WSAEWOULDBLOCK)
-    {
-      s_last_error = SSC_EWOULDBLOCK;
-
-      fd_set writefds, errfds;
-
-      timeval timeout;
-      timeout.tv_sec = 1;
-      timeout.tv_usec = 0;
-
-      FD_ZERO(&writefds);
-      FD_ZERO(&errfds);
-
-      FD_SET(fd, &writefds);
-      FD_SET(fd, &errfds);
-
-      ret = select(fd, nullptr, &writefds, &errfds, &timeout);
-      if (ret < 0)
-      {
-        err = WSAGetLastError();
-      }
-      else
-      {
-        if (FD_ISSET(fd, &writefds))
-        {
-          s_last_error = SSC_SUCCESS;
-          ret = 0;
-        }
-        else
-        {
-          ret = SOCKET_ERROR;
-        }
-      }
-    }
+    file->Seek(seek_pos, File::SeekOrigin::Begin);
+    file->WriteBytes(span.data(), length);
+    file->Flush();
   }
   else
   {
-    s_last_error = SSC_SUCCESS;
+    ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Write overflow: address=0x{:08x}, length={}, span={}",
+                  address, length, span.size());
   }
-  return ret;
 }
 
-u32 ExecuteCommand(std::array<u32, 3>& DICMDBUF, u32 address, u32 length)
+static void FileReadData(Memory::MemoryManager& memory, File::IOFile* file, u32 seek_pos,
+                         u32 address, std::size_t length)
+{
+  auto span = memory.GetSpanForAddress(address);
+  if (length <= span.size())
+  {
+    file->Seek(seek_pos, File::SeekOrigin::Begin);
+    file->ReadBytes(span.data(), length);
+  }
+  else
+  {
+    ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Read overflow: address=0x{:08x}, length={}, span={}",
+                  address, length, span.size());
+  }
+}
+
+u32 ExecuteCommand(std::array<u32, 3>& dicmd_buf, u32* diimm_buf, u32 address, u32 length)
 {
   auto& system = Core::System::GetInstance();
   auto& memory = system.GetMemory();
-  auto& ppc_state = system.GetPPCState();
-  auto& jit_interface = system.GetJitInterface();
 
-  /*
-    The triforce IPL sends these commands first
-    01010000 00000101 00000000
-    01010000 00000000 0000ffff
-  */
-  if (s_GCAM_key_a == 0)
+  dicmd_buf[0] ^= s_gcam_key_a;
+  dicmd_buf[1] ^= s_gcam_key_b;
+  dicmd_buf[2] ^= s_gcam_key_c;
+
+  const u32 seed = dicmd_buf[0] >> 16;
+
+  s_gcam_key_a *= seed;
+  s_gcam_key_b *= seed;
+  s_gcam_key_c *= seed;
+
+  // Key setup for Triforce IPL:
+  // These RAM offsets always hold the key for the next command. Since two dummy commands are sent
+  // before any real ones, you can just use the key from RAM without missing a real command.
+
+  if (s_gcam_key_a == 0)
   {
-    /*
-      Since it is currently unknown how the seed is created
-      we have to patch out the crypto.
-    */
-    if (memory.Read_U32(0x8131ecf4))
+    if (memory.Read_U32(0))
     {
-      memory.Write_U32(0, 0x8131ecf4);
-      memory.Write_U32(0, 0x8131ecf8);
-      memory.Write_U32(0, 0x8131ecfC);
-      memory.Write_U32(0, 0x8131ebe0);
-      memory.Write_U32(0, 0x8131ed6c);
-      memory.Write_U32(0, 0x8131ed70);
-      memory.Write_U32(0, 0x8131ed74);
-
-      memory.Write_U32(0x4E800020, 0x813025C8);
-      memory.Write_U32(0x4E800020, 0x81302674);
-
-      ppc_state.iCache.Invalidate(memory, jit_interface, 0x813025C8);
-      ppc_state.iCache.Invalidate(memory, jit_interface, 0x81302674);
-
       HLE::Patch(system, 0x813048B8, "OSReport");
       HLE::Patch(system, 0x8130095C, "OSReport");  // Apploader
+
+      InitKeys(memory.Read_U32(0), memory.Read_U32(4), memory.Read_U32(8));
     }
   }
 
-  DICMDBUF[0] ^= s_GCAM_key_a;
-  DICMDBUF[1] ^= s_GCAM_key_b;
-  // length ^= s_GCAM_key_c; // DMA length is always plain
+  const u32 command = dicmd_buf[0] << 24;
+  const u32 offset = dicmd_buf[1] << 2;
 
-  u32 seed = DICMDBUF[0] >> 16;
-
-  s_GCAM_key_a *= seed;
-  s_GCAM_key_b *= seed;
-  s_GCAM_key_c *= seed;
-
-  DICMDBUF[0] <<= 24;
-  DICMDBUF[1] <<= 2;
-
-  // SegaBoot adds bits for some reason to offset/length
-  // also adds 0x20 to offset
-  if (DICMDBUF[1] == 0x00100440)
-  {
-    s_segaboot = 1;
-  }
-
-  u32 command = DICMDBUF[0];
-  u32 offset = DICMDBUF[1];
-
-  INFO_LOG_FMT(DVDINTERFACE,
-               "GCAM: {:08x} {:08x} DMA=addr:{:08x},len:{:08x} Keys: {:08x} {:08x} {:08x}", command,
-               offset, address, length, s_GCAM_key_a, s_GCAM_key_b, s_GCAM_key_c);
+  DEBUG_LOG_FMT(AMMEDIABOARD,
+                "GC-AM: {:08x} {:08x} DMA=addr:{:08x},len:{:08x} Keys: {:08x} {:08x} {:08x}",
+                command, offset, address, length, s_gcam_key_a, s_gcam_key_b, s_gcam_key_c);
 
   // Test mode
   if (offset == 0x0002440)
@@ -487,68 +1419,60 @@ u32 ExecuteCommand(std::array<u32, 3>& DICMDBUF, u32 address, u32 length)
       // Don't map firmware while in SegaBoot
       if (memory.Read_U32(0x8006BF70) != 0x0A536567)
       {
-        s_firmwaremap = 1;
+        s_firmware_map = true;
       }
     }
   }
 
-  switch (command >> 24)
+  switch (AMMBDICommand(command >> 24))
   {
-  // Inquiry
-  case 0x12:
-    if (s_firmwaremap == 1)
+  case AMMBDICommand::Inquiry:
+    if (s_firmware_map)
     {
-      s_firmwaremap = 0;
-      s_segaboot = 0;
+      s_firmware_map = false;
     }
 
     // Returned value is used to set the protocol version.
     switch (GetGameType())
     {
-    // Version 2
+    default:
+      *diimm_buf = Version1;
+      return 0;
+    case VirtuaStriker4_2006:
     case KeyOfAvalon:
     case MarioKartGP:
     case MarioKartGP2:
-      return 0x29484100;
-
-    // Version 1
-    default:
-      return 0x21484100;
+    case FirmwareUpdate:
+      *diimm_buf = Version2;
+      return 0;
     }
     break;
-  // Read
-  case 0xA8:
+  case AMMBDICommand::Read:
     if ((offset & 0x8FFF0000) == 0x80000000)
     {
       switch (offset)
       {
-      // Media board status (1)
-      case 0x80000000:
-        memory.Write_U16(Common::swap16(0x0100), address);
+      case MediaBoardStatus1:
+        memory.Write_U16(1, address);
         break;
-      // Media board status (2)
-      case 0x80000020:
-        memset(memory.GetPointer(address), 0, length);
+      case MediaBoardStatus2:
+        memory.Memset(address, 0, length);
         break;
-      // Media board status (3)
-      case 0x80000040:
-        memset(memory.GetPointer(address), 0xFF, length);
+      case MediaBoardStatus3:
+        memory.Memset(address, 0xFF, length);
         // DIMM size (512MB)
-        memory.Write_U32(Common::swap32(0x20000000), address);
+        memory.Write_U32_Swap(0x20000000, address);
         // GCAM signature
         memory.Write_U32(0x4743414D, address + 4);
         break;
-      // ?
       case 0x80000100:
-        memory.Write_U32(Common::swap32((u32)0x001F1F1F), address);
+        memory.Write_U32_Swap(0x001F1F1F, address);
         break;
-      // Firmware status (1)
-      case 0x80000120:
-        memory.Write_U32(Common::swap32((u32)0x01FA), address);
+      case FirmwareStatus1:
+        memory.Write_U32_Swap(0x01FA, address);
         break;
-      // Firmware status (2)
-      case 0x80000140:
-        memory.Write_U32(Common::swap32((u32)1), address);
+      case FirmwareStatus2:
+        memory.Write_U32_Swap(1, address);
         break;
       case 0x80000160:
         memory.Write_U32(0x00001E00, address);
@@ -561,932 +1485,651 @@ u32 ExecuteCommand(std::array<u32, 3>& DICMDBUF, u32 address, u32 length)
         break;
       default:
         PrintMBBuffer(address, length);
-        PanicAlertFmtT("Unhandled Media Board Read:{0:08x}", offset);
+        ERROR_LOG_FMT(AMMEDIABOARD, "Unhandled Media Board Read: offset={0:08x} length={0:08x}",
+                      offset, length);
+        PanicAlertFmtT("Unhandled Media Board Read: offset={0:08x} length={0:08x}", offset, length);
         break;
       }
       return 0;
     }
 
     // Network configuration
-    if ((offset == 0x00000000) && (length == 0x80))
+    if (offset == 0x00000000 && length == 0x80)
     {
-      s_netcfg->Seek(0, File::SeekOrigin::Begin);
-      s_netcfg->ReadBytes(memory.GetPointer(address), length);
+      FileReadData(memory, &s_netcfg, 0, address, length);
       return 0;
     }
 
-    // Extra Settings
-    // media crc check on/off
-    if ((offset == 0x1FFEFFE0) && (length == 0x20))
+    // Media crc check on/off
+    if (offset == DIMMExtraSettings && length == 0x20)
     {
-      s_extra->Seek(0, File::SeekOrigin::Begin);
-      s_extra->ReadBytes(memory.GetPointer(address), length);
+      FileReadData(memory, &s_extra, 0, address, length);
       return 0;
     }
 
     // DIMM memory (8MB)
-    if ((offset >= 0x1F000000) && (offset <= 0x1F800000))
+    if (offset >= DIMMMemory && offset < 0x1F800000)
     {
-      u32 dimmoffset = offset - 0x1F000000;
-      s_dimm->Seek(dimmoffset, File::SeekOrigin::Begin);
-      s_dimm->ReadBytes(memory.GetPointer(address), length);
+      FileReadData(memory, &s_dimm, offset - DIMMMemory, address, length);
       return 0;
     }
 
-    // DIMM command (V1)
-    if ((offset >= 0x1F900000) && (offset <= 0x1F90003F))
+    // DIMM memory (8MB)
+    if (offset >= DIMMMemory2 && offset < 0xFF800000)
     {
-      u32 dimmoffset = offset - 0x1F900000;
-      memcpy(memory.GetPointer(address), s_media_buffer + dimmoffset, length);
+      FileReadData(memory, &s_dimm, offset - DIMMMemory2, address, length);
+      return 0;
+    }
 
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read MEDIA BOARD COMM AREA (1) ({:08x},{})", offset,
-                   length);
+    if (offset == NetworkControl && length == 0x20)
+    {
+      FileReadData(memory, &s_netctrl, 0, address, length);
+      return 0;
+    }
+
+    if (offset >= AllNetBuffer && offset < 0x89011000)
+    {
+      INFO_LOG_FMT(AMMEDIABOARD, "GC-AM: Read All.Net Buffer ({:08x},{})", offset, length);
+      // Fake reply
+      SafeCopyToEmu(memory, address, reinterpret_cast<const u8*>(s_allnet_reply),
+                    sizeof(s_allnet_reply), offset - AllNetBuffer, sizeof(s_allnet_reply));
+      return 0;
+    }
+
+    // Intercept 128-byte read after GetNetworkConfig: serve network config from trinetcfg.bin
+    if (s_netconfig_read_pending && length == 0x80)
+    {
+      if (!GetSpanForMediaboardAddress(offset).empty())
+      {
+        s_netconfig_read_pending = false;
+
+        u8 config[0x80] = {};
+        if (s_netcfg.IsOpen())
+        {
+          s_netcfg.Seek(0, File::SeekOrigin::Begin);
+          s_netcfg.ReadBytes(config, sizeof(config));
+        }
+
+        // config[0] is used as a menu table index. Entry 0 is NULL,
+        // which causes a NULL dereference. Default to 2 (valid entry).
+        if (config[0] == 0)
+          config[0] = 2;
+
+        DEBUG_LOG_FMT(AMMEDIABOARD,
+                      "GC-AM: NetConfig Read (intercepted) offset={:08x} config[0]={}", offset,
+                      config[0]);
+        memory.CopyToEmu(address, config, sizeof(config));
+        return 0;
+      }
+    }
+
+    // Return saved response for each Execute path (they share s_media_buffer).
+    if (offset == DIMMCommandVersion2 && length == 0x20)
+    {
+      DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Read Execute1 response (saved)");
+      memory.CopyToEmu(address, reinterpret_cast<const u8*>(s_exec1_last_response.data()),
+                       sizeof(s_exec1_last_response));
+      return 0;
+    }
+    if (offset == DIMMCommandVersion2_2 && length == 0x20)
+    {
+      DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Read Execute2 response (saved)");
+      memory.CopyToEmu(address, reinterpret_cast<const u8*>(s_exec2_last_response.data()),
+                       sizeof(s_exec2_last_response));
+      return 0;
+    }
+
+    if (const auto mediaboard_span = GetSpanForMediaboardAddress(offset); !mediaboard_span.empty())
+    {
+      DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Read MediaBoard ({:08x},{:08x})", offset, length);
+      SafeCopyToEmu(memory, address, mediaboard_span.data(), mediaboard_span.size(), 0, length);
       PrintMBBuffer(address, length);
       return 0;
     }
 
-    // Network buffer
-    if ((offset >= NetworkBufferAddress4) && (offset <= 0x8918FFFF))
+    if (offset == DIMMCommandExecute2)
     {
-      u32 dimmoffset = offset - NetworkBufferAddress4;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK BUFFER (4) ({:08x},{})", offset, length);
-      memcpy(memory.GetPointer(address), s_network_buffer + dimmoffset, length);
-      return 0;
-    }
+      const AMMBCommand ammb_command = Common::BitCastPtr<AMMBCommand>(s_media_buffer + 0x202);
 
-    // Network buffer
-    if ((offset >= NetworkBufferAddress5) && (offset <= 0x1FB0FFFF))
-    {
-      u32 dimmoffset = offset - NetworkBufferAddress5;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK BUFFER (5) ({:08x},{})", offset, length);
-      memcpy(memory.GetPointer(address), s_network_buffer + dimmoffset, length);
-      return 0;
-    }
-
-    // Network command
-    if ((offset >= NetworkCommandAddress) && (offset <= 0x1FCFFFFF))
-    {
-      u32 dimmoffset = offset - NetworkCommandAddress;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK COMMAND BUFFER ({:08x},{})", offset, length);
-      memcpy(memory.GetPointer(address), s_network_command_buffer + dimmoffset, length);
-      return 0;
-    }
-
-    // Network command
-    if ((offset >= NetworkCommandAddress2) && (offset <= 0x890601FF))
-    {
-      u32 dimmoffset = offset - NetworkCommandAddress2;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK COMMAND BUFFER (2) ({:08x},{})", offset,
-                   length);
-      memcpy(memory.GetPointer(address), s_network_command_buffer + dimmoffset, length);
-      return 0;
-    }
-
-    // Network buffer
-    if ((offset >= NetworkBufferAddress1) && (offset <= 0x1FA0FFFF))
-    {
-      u32 dimmoffset = offset - NetworkBufferAddress1;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK BUFFER (1) ({:08x},{})", offset, length);
-      memcpy(memory.GetPointer(address), s_network_buffer + dimmoffset, length);
-      return 0;
-    }
-
-    // Network buffer
-    if ((offset >= NetworkBufferAddress2) && (offset <= 0x1FD0FFFF))
-    {
-      u32 dimmoffset = offset - NetworkBufferAddress2;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK BUFFER (2) ({:08x},{})", offset, length);
-      memcpy(memory.GetPointer(address), s_network_buffer + dimmoffset, length);
-      return 0;
-    }
-
-    // Network buffer
-    if ((offset >= NetworkBufferAddress3) && (offset <= 0x8910FFFF))
-    {
-      u32 dimmoffset = offset - NetworkBufferAddress3;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read NETWORK BUFFER (3) ({:08x},{})", offset, length);
-      memcpy(memory.GetPointer(address), s_network_buffer + dimmoffset, length);
-      return 0;
-    }
-
-    // NETDIMM command (V2)
-    if ((offset >= 0x84000000) && (offset <= 0x8400005F))
-    {
-      u32 dimmoffset = offset - 0x84000000;
-      memcpy(memory.GetPointer(address), s_media_buffer + dimmoffset, length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read MEDIA BOARD COMM AREA (2) ({:08x},{})", offset,
-                   length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // NETDIMM execute command (V2)
-    if (offset == 0x88000000)
-    {
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: EXECUTE MEDIA BOARD COMMAND");
+      DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Execute command: (2){0:04X}",
+                    static_cast<u16>(ammb_command));
 
       memcpy(s_media_buffer, s_media_buffer + 0x200, 0x20);
       memset(s_media_buffer + 0x200, 0, 0x20);
       s_media_buffer[0x204] = 1;
 
-      // Recast for easier access
-      u32* media_buffer_32 = (u32*)(s_media_buffer);
-      u16* media_buffer_16 = (u16*)(s_media_buffer);
-
-      switch (AMMBCommand(*(u16*)(s_media_buffer + 2)))
+      switch (ammb_command)
       {
       case AMMBCommand::Unknown_001:
-        media_buffer_32[1] = 1;
+        s_media_buffer_32[1] = 1;
         break;
       case AMMBCommand::GetNetworkFirmVersion:
-        media_buffer_32[1] = Common::swap16(0x1305);  // Version: 13.05
-        s_media_buffer[6] = 1;                        // Type: VxWorks
+        s_media_buffer_32[1] = 0x1305;  // Version: 13.05
+        s_media_buffer[6] = 1;          // Type: VxWorks
         break;
       case AMMBCommand::GetSystemFlags:
         s_media_buffer[4] = 1;
-        s_media_buffer[6] = 2;  // 2: NAND/MASK BOARD(NAND)
+        s_media_buffer[6] = NANDMaskBoardNAND;
         s_media_buffer[7] = 1;
         break;
       // Empty reply
       case AMMBCommand::Unknown_103:
         break;
-      // Network Commands
+      case AMMBCommand::GetNetworkConfig:
+        s_media_buffer[4] = 1;
+        // The game will do a 128-byte DMA Read for the network config.
+        // We intercept that read and provide data from trinetcfg.bin.
+        s_netconfig_read_pending = true;
+        break;
+      case AMMBCommand::NetworkReInit:
+        break;
+      case AMMBCommand::TestHardware:
+      {
+        // Execute2 layout: buf[1] = test type, buf[2] = string pointer
+        // (differs from Execute1 where they're at indices 11 and 12)
+        const u32 test_type = s_media_buffer_32[1];
+        const u32 string_ptr = s_media_buffer_32[2];
+
+        DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: TestHardware (Execute2): type={:08x} str_ptr={:08x}",
+                      test_type, string_ptr);
+
+        if (string_ptr != 0)
+        {
+          memory.Write_U32_Swap(TEST_OK_WORD0, string_ptr);
+          memory.Write_U32_Swap(TEST_OK_WORD1, string_ptr + 4);
+        }
+
+        // Phase 1: Echo test_type back. The 0x80 flag is set below in the generic path.
+        s_media_buffer_32[1] = test_type;
+
+        // Schedule phase 2 result after a short delay.
+        {
+          auto& core_timing = system.GetCoreTiming();
+          core_timing.RemoveEvent(s_et_test_hw_phase2);
+          const s64 phase2_delay = system.GetSystemTimers().GetTicksPerSecond() / 10000;  // ~100us
+          core_timing.ScheduleEvent(phase2_delay, s_et_test_hw_phase2, 1);  // 1 = Execute2
+        }
+
+        break;
+      }
       case AMMBCommand::Accept:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        int ret = -1;
-
-        // Handle optional paramters
-        if (media_buffer_32[3] == 0 || media_buffer_32[4] == 0)
-        {
-          ret = NetDIMMAccept(fd, nullptr, nullptr);
-        }
-        else
-        {
-          u32 addr_off = media_buffer_32[3] - NetworkCommandAddress2;
-          u32 len_off = media_buffer_32[4] - NetworkCommandAddress2;
-
-          struct sockaddr* addr = (struct sockaddr*)(s_network_command_buffer + addr_off);
-          int* len = (int*)(s_network_command_buffer + len_off);
-
-          ret = NetDIMMAccept(fd, addr, len);
-        }
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: accept( {}({}) ):{}\n", fd, media_buffer_32[2], ret);
-        media_buffer_32[1] = ret;
-      }
-      break;
+        AMMBCommandAccept(2);
+        break;
       case AMMBCommand::Bind:
-      {
-        struct sockaddr_in addr;
-
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        u32 off = media_buffer_32[3] - NetworkCommandAddress2;
-        u32 len = media_buffer_32[4];
-
-        memcpy((void*)&addr, s_network_command_buffer + off, sizeof(struct sockaddr_in));
-
-        addr.sin_family = Common::swap16(addr.sin_family);
-        *(u32*)(&addr.sin_addr) = Common::swap32(*(u32*)(&addr.sin_addr));
-
-        /*
-          Triforce games usually use hardcoded IPs
-          This is replaced to listen to the ANY address instead
-        */
-        addr.sin_addr.s_addr = INADDR_ANY;
-
-        int ret = bind(fd, (const sockaddr*)&addr, len);
-        int err = WSAGetLastError();
-
-        // if (ret < 0 )
-        //   PanicAlertFmt("Socket Bind Failed with{0}", err);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: bind( {}, ({},{:08x}:{}), {} ):{} ({})\n", fd,
-                       addr.sin_family, addr.sin_addr.s_addr, Common::swap16(addr.sin_port), len,
-                       ret, err);
-
-        media_buffer_32[1] = ret;
-        s_last_error = SSC_SUCCESS;
-      }
-      break;
+        AMMBCommandBind();
+        break;
       case AMMBCommand::Closesocket:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-
-        int ret = closesocket(fd);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: closesocket( {}({}) ):{}\n", fd, media_buffer_32[2],
-                       ret);
-
-        s_sockets[media_buffer_32[2]] = SOCKET_ERROR;
-
-        media_buffer_32[1] = ret;
-        s_last_error = SSC_SUCCESS;
-      }
-      break;
+        AMMBCommandClosesocket(2);
+        break;
       case AMMBCommand::Connect:
-      {
-        struct sockaddr_in addr;
-
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        u32 off = media_buffer_32[3] - NetworkCommandAddress2;
-        u32 len = media_buffer_32[4];
-
-        int ret = 0;
-        int err = 0;
-
-        memcpy((void*)&addr, s_network_command_buffer + off, sizeof(struct sockaddr_in));
-
-        ret = NetDIMMConnect(fd, &addr, len);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: connect( {}({}), ({},{}:{}), {} ):{} ({})\n", fd,
-                       media_buffer_32[2], addr.sin_family, inet_ntoa(addr.sin_addr),
-                       Common::swap16(addr.sin_port), len, ret, err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = ret;
-      }
-      break;
+        AMMBCommandConnect(2);
+        break;
       case AMMBCommand::InetAddr:
       {
-        u32 ip = inet_addr((char*)s_network_command_buffer);
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: InetAddr( {} )\n", (char*)s_network_command_buffer);
+        const char* ip_address = reinterpret_cast<char*>(s_network_command_buffer.data());
+
+        // IP address shouldn't be longer than 15
+        // TODO: Shouldn't this look at 16 characters for lack of null-termination?
+        if (strnlen(ip_address, MAX_IPV4_STRING_LENGTH) > MAX_IPV4_STRING_LENGTH)
+        {
+          ERROR_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: Invalid size for address: InetAddr():{}",
+                        strlen(ip_address));
+          break;
+        }
+
+        const u32 ip = inet_addr(ip_address);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: InetAddr( {} )", ip_address);
 
         s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = Common::swap32(ip);
+        s_media_buffer_32[1] = ip;
+        break;
       }
-      break;
       case AMMBCommand::Listen:
       {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        u32 backlog = media_buffer_32[3];
+        const auto fd = GetHostSocket(GuestSocket(s_media_buffer_32[2]));
+        const u32 backlog = s_media_buffer_32[3];
 
-        int ret = listen(fd, backlog);
+        const int ret = listen(fd, backlog);
 
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: listen( {}, {} ):{:d}\n", fd, backlog, ret);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: listen( {}, {} ):{:d}", fd, backlog, ret);
 
         s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = ret;
+        s_media_buffer_32[1] = ret;
+        break;
       }
-      break;
       case AMMBCommand::Recv:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        u32 off = media_buffer_32[3];
-        u32 len = media_buffer_32[4];
-
-        if (len >= sizeof(s_network_buffer))
-        {
-          len = sizeof(s_network_buffer);
-        }
-
-        int ret = 0;
-        char* buffer = (char*)(s_network_buffer + off);
-
-        if (off >= NetworkBufferAddress4 && off < NetworkBufferAddress4 + sizeof(s_network_buffer))
-        {
-          buffer = (char*)(s_network_buffer + off - NetworkBufferAddress4);
-        }
-        else
-        {
-          PanicAlertFmt("RECV: Buffer overrun:{0} {1} ", off, len);
-        }
-
-        int err = 0;
-
-        ret = recv(fd, buffer, len, 0);
-        err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: recv( {}, 0x{:08x}, {} ):{} {}\n", fd, off, len, ret,
-                       err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = ret;
-      }
-      break;
+        AMMBCommandRecv(2);
+        break;
       case AMMBCommand::Send:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        u32 off = media_buffer_32[3];
-        u32 len = media_buffer_32[4];
-
-        int ret = 0;
-
-        if (off >= NetworkBufferAddress3 && off < NetworkBufferAddress3 + sizeof(s_network_buffer))
-        {
-          off -= NetworkBufferAddress3;
-        }
-        else
-        {
-          ERROR_LOG_FMT(DVDINTERFACE, "GC-AM: send(error) unhandled destination:{:08x}\n", off);
-        }
-
-        ret = send(fd, (char*)(s_network_buffer + off), len, 0);
-        int err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: send( {}({}), 0x{:08x}, {} ): {} {}\n", fd,
-                       media_buffer_32[2], off, len, ret, err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = ret;
-      }
-      break;
+        AMMBCommandSend(2);
+        break;
       case AMMBCommand::Socket:
-      {
-        // Protocol is not sent
-        u32 af = media_buffer_32[2];
-        u32 type = media_buffer_32[3];
-
-        SOCKET fd = socket_(af, type, IPPROTO_TCP);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: socket( {}, {}, 6 ):{}\n", af, type, fd);
-
-        s_media_buffer[1] = 0;
-        media_buffer_32[1] = fd;
-      }
-      break;
+        AMMBCommandSocket(2);
+        break;
       case AMMBCommand::Select:
-      {
-        u32 nfds = s_sockets[SocketCheck(media_buffer_32[2] - 1)];
-
-        /*
-          BUG: NAMCAM is hardcoded to call this with socket ID 0x100 which might be some magic
-          thing? Winsocks expects a valid socket so we take the socket from the connect.
-        */
-        if (AMMediaboard::GetGameType() == MarioKartGP2)
-        {
-          if (media_buffer_32[2] == 256)
-          {
-            nfds = s_namco_cam;
-          }
-        }
-
-        fd_set* readfds = nullptr;
-        fd_set* writefds = nullptr;
-        fd_set* exceptfds = nullptr;
-        timeval* timeout = nullptr;
-
-        // Only one of 3, 4, 5 is ever set alongside 6
-        if (media_buffer_32[3] && media_buffer_32[6])
-        {
-          u32 ROffset = media_buffer_32[6] - NetworkCommandAddress2;
-          readfds = (fd_set*)(s_network_command_buffer + ROffset);
-          FD_ZERO(readfds);
-          FD_SET(nfds, readfds);
-
-          timeout =
-              (timeval*)(s_network_command_buffer + media_buffer_32[3] - NetworkCommandAddress2);
-        }
-        else if (media_buffer_32[4] && media_buffer_32[6])
-        {
-          u32 WOffset = media_buffer_32[6] - NetworkCommandAddress2;
-          writefds = (fd_set*)(s_network_command_buffer + WOffset);
-          FD_ZERO(writefds);
-          FD_SET(nfds, writefds);
-
-          timeout =
-              (timeval*)(s_network_command_buffer + media_buffer_32[4] - NetworkCommandAddress2);
-        }
-        else if (media_buffer_32[5] && media_buffer_32[6])
-        {
-          u32 EOffset = media_buffer_32[6] - NetworkCommandAddress2;
-          exceptfds = (fd_set*)(s_network_command_buffer + EOffset);
-          FD_ZERO(exceptfds);
-          FD_SET(nfds, exceptfds);
-
-          timeout =
-              (timeval*)(s_network_command_buffer + media_buffer_32[5] - NetworkCommandAddress2);
-        }
-
-        int ret = select(nfds + 1, readfds, writefds, exceptfds, timeout);
-
-        int err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE,
-                       "GC-AM: select( {}({}), 0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x} ):{} {} \n",
-                       nfds, media_buffer_32[2], media_buffer_32[3], media_buffer_32[4],
-                       media_buffer_32[5], media_buffer_32[6], ret, err);
-        // hexdump( NetworkCMDBuffer, 0x40 );
-
-        s_media_buffer[1] = 0;
-        media_buffer_32[1] = ret;
-      }
-      break;
+        AMMBCommandSelect(2);
+        break;
       case AMMBCommand::SetSockOpt:
-      {
-        SOCKET fd = (SOCKET)(s_sockets[SocketCheck(media_buffer_32[2])]);
-        int level = (int)(media_buffer_32[3]);
-        int optname = (int)(media_buffer_32[4]);
-        const char* optval =
-            (char*)(s_network_command_buffer + media_buffer_32[5] - NetworkCommandAddress2);
-        int optlen = (int)(media_buffer_32[6]);
-
-        int ret = setsockopt(fd, level, optname, optval, optlen);
-
-        int err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: setsockopt( {:d}, {:04x}, {}, {:p}, {} ):{:d} ({})\n",
-                       fd, level, optname, optval, optlen, ret, err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = ret;
-      }
-      break;
+        AMMBCommandSetSockOpt(2);
+        break;
       case AMMBCommand::SetTimeOuts:
       {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
-        u32 timeoutA = media_buffer_32[3];
-        u32 timeoutB = media_buffer_32[4];
-        u32 timeoutC = media_buffer_32[5];
+        const auto guest_socket = GuestSocket(s_media_buffer_32[2]);
+        const auto host_socket = GetHostSocket(guest_socket);
+        const u32 timeout_a = s_media_buffer_32[3];
+        const u32 timeout_b = s_media_buffer_32[4];
+        const u32 timeout_c = s_media_buffer_32[5];
 
-        s_timeouts[0] = timeoutA;
-        s_timeouts[1] = timeoutB;
-        s_timeouts[2] = timeoutC;
+        s_timeouts[0] = timeout_a;
+        s_timeouts[1] = timeout_b;
+        s_timeouts[2] = timeout_c;
 
-        int ret = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeoutB, sizeof(int));
-        if (ret < 0)
+        int ret = SOCKET_ERROR;
+
+        if (host_socket != INVALID_SOCKET)
         {
-          ret = WSAGetLastError();
+          ret = setsockopt(host_socket, SOL_SOCKET, SO_SNDTIMEO,
+                           reinterpret_cast<const char*>(&timeout_b), sizeof(int));
+          if (ret < 0)
+          {
+            ret = WSAGetLastError();
+          }
+          else
+          {
+            ret = setsockopt(host_socket, SOL_SOCKET, SO_RCVTIMEO,
+                             reinterpret_cast<const char*>(&timeout_c), sizeof(int));
+            if (ret < 0)
+              ret = WSAGetLastError();
+          }
+
+          INFO_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: SetTimeOuts( {}({}), {}, {}, {} ):{}", host_socket,
+                       int(guest_socket), timeout_a, timeout_b, timeout_c, ret);
         }
         else
         {
-          ret = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeoutC, sizeof(int));
-          if (ret < 0)
-            ret = WSAGetLastError();
+          ERROR_LOG_FMT(AMMEDIABOARD_NET,
+                        "GC-AM: Invalid Socket: SetTimeOuts( {}({}), {}, {}, {} ):{}", host_socket,
+                        int(guest_socket), timeout_a, timeout_b, timeout_c, ret);
         }
 
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: SetTimeOuts( {}, {}, {}, {} ):{}\n", fd, timeoutA,
-                       timeoutB, timeoutC, ret);
-
         s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = ret;
+        s_media_buffer_32[1] = ret;
+        break;
       }
-      break;
       case AMMBCommand::GetParambyDHCPExec:
       {
-        u32 value = media_buffer_32[2];
+        const u32 value = s_media_buffer_32[2];
 
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: GetParambyDHCPExec({})\n", value);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: GetParambyDHCPExec({})", value);
 
         s_media_buffer[1] = 0;
-        media_buffer_32[1] = 0;
+        s_media_buffer_32[1] = 0;
+        break;
       }
-      break;
       case AMMBCommand::ModifyMyIPaddr:
-      {
-        u32 NetBufferOffset = *(u32*)(s_media_buffer + 8) - NetworkCommandAddress2;
-
-        char* IP = (char*)(s_network_command_buffer + NetBufferOffset);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: modifyMyIPaddr({})\n", IP);
-      }
-      break;
+        AMMBCommandModifyMyIPaddr(2);
+        break;
       case AMMBCommand::GetLastError:
       {
-        u32 fd = s_sockets[SocketCheck(media_buffer_32[2])];
+        const auto guest_socket = GuestSocket(s_media_buffer_32[2]);
+        const auto host_socket = GetHostSocket(guest_socket);
 
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: GetLastError( {}({}) ):{}\n", fd, media_buffer_32[2],
-                       s_last_error);
+        if (s_last_error == SSC_EWOULDBLOCK)
+        {
+          // Prevent spamming
+          DEBUG_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: GetLastError( {}({}) ):EWOULDBLOCK", host_socket,
+                        int(guest_socket));
+        }
+        else
+        {
+          NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: GetLastError( {}({}) ):{}", host_socket,
+                         int(guest_socket), int(s_last_error));
+        }
 
+        // Good enough, assuming it's called for the same socket right after an error.
+        // TODO: Implement something similar per socket.
         s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_32[1] = s_last_error;
+        s_media_buffer_32[1] = s_last_error;
       }
       break;
       case AMMBCommand::InitLink:
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: InitLink");
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: InitLink");
+        break;
+      case AMMBCommand::AllNetInit:
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: AllNetInit");
         break;
       default:
-        ERROR_LOG_FMT(DVDINTERFACE, "GC-AM: Command:{:03X}", *(u16*)(s_media_buffer + 2));
-        ERROR_LOG_FMT(DVDINTERFACE, "GC-AM: Command Unhandled!");
+        // Commands with 0x80 in the high byte are cleanup acknowledgments.
+        if (static_cast<u16>(ammb_command) & 0x8000)
+        {
+          DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Cleanup command {:04x} (Execute2)",
+                        static_cast<u16>(ammb_command));
+        }
+        else
+        {
+          ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Command:{0:04x}", static_cast<u16>(ammb_command));
+          ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Command Unhandled!");
+        }
         break;
       }
 
       s_media_buffer[3] |= 0x80;  // Command complete flag
 
-      memset(memory.GetPointer(address), 0, length);
+      // Save Execute2 response before it gets clobbered by subsequent operations
+      memcpy(s_exec2_last_response.data(), s_media_buffer_32.data(), sizeof(s_exec2_last_response));
+
+      memory.Memset(address, 0, length);
 
       ExpansionInterface::GenerateInterrupt(0x10);
       return 0;
     }
 
-    // NETDIMM command (V2)
-    if ((offset >= 0x89000000) && (offset <= 0x89000200))
-    {
-      u32 dimmoffset = offset - 0x89000000;
-      memcpy(memory.GetPointer(address), s_media_buffer + dimmoffset, length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Read MEDIA BOARD COMM AREA (3) ({:08x})", dimmoffset);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // DIMM memory (8MB)
-    if ((offset >= 0xFF000000) && (offset <= 0xFF800000))
-    {
-      u32 dimmoffset = offset - 0xFF000000;
-      s_dimm->Seek(dimmoffset, File::SeekOrigin::Begin);
-      s_dimm->ReadBytes(memory.GetPointer(address), length);
-      return 0;
-    }
-    // Network control
-    if ((offset == 0xFFFF0000) && (length == 0x20))
-    {
-      s_netctrl->Seek(0, File::SeekOrigin::Begin);
-      s_netctrl->ReadBytes(memory.GetPointer(address), length);
-      return 0;
-    }
-
     // Max GC disc offset
     if (offset >= 0x57058000)
     {
-      PanicAlertFmtT("Unhandled Media Board Read:{0:08x}", offset);
+      ERROR_LOG_FMT(AMMEDIABOARD, "Unhandled Media Board Read: offset={0:08x} length={0:08x}",
+                    offset, length);
+      PanicAlertFmtT("Unhandled Media Board Read: offset={0:08x} length={0:08x}", offset, length);
       return 0;
     }
 
-    if (s_firmwaremap)
+    if (s_firmware_map)
     {
-      if (s_segaboot)
+      if (!SafeCopyToEmu(memory, address, s_firmware.data(), s_firmware.size(), offset, length))
       {
-        DICMDBUF[1] &= ~0x00100000;
-        DICMDBUF[1] -= 0x20;
+        ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Invalid firmware buffer range: offset={}, length={}",
+                      offset, length);
       }
-      memcpy(memory.GetPointer(address), s_firmware + offset, length);
       return 0;
     }
 
-    if (s_dimm_disc)
+    if (const auto span = memory.GetSpanForAddress(address); span.size() < length)
     {
-      memcpy(memory.GetPointer(address), s_dimm_disc + offset, length);
+      ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Invalid DIMM Disc read from: offset={}, length={}",
+                    offset, length);
+    }
+    else if (s_dimm_disc->Read(offset, length, span.data()))
+    {
       return 0;
     }
 
     return 1;
     break;
-  // Write
-  case 0xAA:
-    if ((offset == 0x00600000) && (length == 0x20))
+  case AMMBDICommand::Write:
+
+    // These two magic writes allow a new firmware to be programmed
+    if (offset == FirmwareMagicWrite1 && length == 0x20)
     {
-      s_firmwaremap = 1;
+      s_firmware_map = true;
       return 0;
     }
 
-    if ((offset == 0x00700000) && (length == 0x20))
+    if (offset == FirmwareMagicWrite2 && length == 0x20)
     {
-      s_firmwaremap = 1;
+      s_firmware_map = true;
       return 0;
     }
 
-    if (s_firmwaremap)
+    if (s_firmware_map)
     {
       // Firmware memory (2MB)
-      if ((offset >= 0x00400000) && (offset <= 0x600000))
+      if (offset >= 0x00400000 && offset <= 0x600000)
       {
-        u32 fwoffset = offset - 0x00400000;
-        memcpy(s_firmware + fwoffset, memory.GetPointer(address), length);
+        const u32 fw_offset = offset - 0x00400000;
+        if (!SafeCopyFromEmu(memory, s_firmware.data(), address, s_firmware.size(), fw_offset,
+                             length))
+        {
+          ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Invalid firmware write: offset={}, length={}",
+                        fw_offset, length);
+        }
         return 0;
       }
     }
 
     // Network configuration
-    if ((offset == 0x00000000) && (length == 0x80))
+    if (offset == 0x00000000 && length == 0x80)
     {
-      s_netcfg->Seek(0, File::SeekOrigin::Begin);
-      s_netcfg->WriteBytes(memory.GetPointer(address), length);
-      s_netcfg->Flush();
+      FileWriteData(memory, &s_netcfg, 0, address, length);
       return 0;
     }
 
-    // Extra Settings
     // media crc check on/off
-    if ((offset == 0x1FFEFFE0) && (length == 0x20))
+    if (offset == DIMMExtraSettings && length == 0x20)
     {
-      s_extra->Seek(0, File::SeekOrigin::Begin);
-      s_extra->WriteBytes(memory.GetPointer(address), length);
-      s_extra->Flush();
+      FileWriteData(memory, &s_extra, 0, address, length);
       return 0;
     }
 
     // Backup memory (8MB)
-    if ((offset >= 0x000006A0) && (offset <= 0x00800000))
+    if (offset >= BackupMemory && offset < 0x00800000)
     {
-      s_backup->Seek(offset, File::SeekOrigin::Begin);
-      s_backup->WriteBytes(memory.GetPointer(address), length);
-      s_backup->Flush();
+      FileWriteData(memory, &s_backup, 0, address, length);
       return 0;
     }
 
     // DIMM memory (8MB)
-    if ((offset >= 0x1F000000) && (offset <= 0x1F800000))
+    if (offset >= DIMMMemory && offset < 0x1F800000)
     {
-      u32 dimmoffset = offset - 0x1F000000;
-      s_dimm->Seek(dimmoffset, File::SeekOrigin::Begin);
-      s_dimm->WriteBytes(memory.GetPointer(address), length);
-      s_dimm->Flush();
-      return 0;
-    }
-
-    // Network command
-    if ((offset >= NetworkCommandAddress) && (offset < 0x1F801240))
-    {
-      u32 dimmoffset = offset - NetworkCommandAddress;
-
-      memcpy(s_network_command_buffer + dimmoffset, memory.GetPointer(address), length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write NETWORK COMMAND BUFFER ({:08x},{})", dimmoffset,
-                   length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // Network command
-    if ((offset >= NetworkCommandAddress2) && (offset <= 0x890601FF))
-    {
-      u32 dimmoffset = offset - NetworkCommandAddress2;
-
-      memcpy(s_network_command_buffer + dimmoffset, memory.GetPointer(address), length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write NETWORK COMMAND BUFFER (2) ({:08x},{})", dimmoffset,
-                   length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // Network buffer
-    if ((offset >= 0x1FA00000) && (offset <= 0x1FA1FFFF))
-    {
-      u32 dimmoffset = offset - 0x1FA00000;
-
-      memcpy(s_network_buffer + dimmoffset, memory.GetPointer(address), length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write NETWORK BUFFER (1) ({:08x},{})", dimmoffset, length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // Network buffer
-    if ((offset >= 0x1FD00000) && (offset <= 0x1FD0FFFF))
-    {
-      u32 dimmoffset = offset - 0x1FD00000;
-
-      memcpy(s_network_buffer + dimmoffset, memory.GetPointer(address), length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write NETWORK BUFFER (2) ({:08x},{})", dimmoffset, length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // Network buffer
-    if ((offset >= 0x89100000) && (offset <= 0x8910FFFF))
-    {
-      u32 dimmoffset = offset - 0x89100000;
-
-      memcpy(s_network_buffer + dimmoffset, memory.GetPointer(address), length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write NETWORK BUFFER (3) ({:08x},{})", dimmoffset, length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // DIMM command, used when inquiry returns 0x21000000
-    if ((offset >= 0x1F900000) && (offset <= 0x1F90003F))
-    {
-      u32 dimmoffset = offset - 0x1F900000;
-      memcpy(s_media_buffer + dimmoffset, memory.GetPointer(address), length);
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write MEDIA BOARD COMM AREA (1) ({:08x},{})", offset,
-                   length);
-      PrintMBBuffer(address, length);
-      return 0;
-    }
-
-    // DIMM command, used when inquiry returns 0x29000000
-    if ((offset >= 0x84000000) && (offset <= 0x8400005F))
-    {
-      u32 dimmoffset = offset - 0x84000000;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write MEDIA BOARD COMM AREA (2) ({:08x},{})", offset,
-                   length);
-      PrintMBBuffer(address, length);
-
-      u8 cmd_flag = memory.Read_U8(address);
-
-      if (dimmoffset == 0x40 && cmd_flag == 1)
-      {
-        // Recast for easier access
-        u32* media_buffer_in_32 = (u32*)(s_media_buffer + 0x20);
-        u16* media_buffer_in_16 = (u16*)(s_media_buffer + 0x20);
-        u32* media_buffer_out_32 = (u32*)(s_media_buffer);
-        u16* media_buffer_out_16 = (u16*)(s_media_buffer);
-
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Execute command:{:03X}", media_buffer_in_16[1]);
-
-        memset(s_media_buffer, 0, 0x20);
-
-        media_buffer_out_32[0] = media_buffer_in_32[0] | 0x80000000;  // Set command okay flag
-
-        for (u32 i = 0; i < 0x20; i += 4)
-        {
-          *(u32*)(s_media_buffer + 0x40 + i) = *(u32*)(s_media_buffer);
-        }
-
-        switch (media_buffer_in_16[1])
-        {
-        // ?
-        case 0x000:
-          media_buffer_out_32[1] = 1;
-          break;
-        // NAND size
-        case 0x001:
-          media_buffer_out_32[1] = 0x1FFF8000;
-          break;
-        // Loading Progress
-        case 0x100:
-          // Status
-          media_buffer_out_32[1] = 5;
-          // Progress in %
-          media_buffer_out_32[2] = 100;
-          break;
-        // SegaBoot version: 3.09
-        case 0x101:
-          // Version
-          media_buffer_out_16[2] = Common::swap16(0x0309);
-          // Unknown
-          media_buffer_out_16[3] = 2;
-          media_buffer_out_32[2] = 0x4746;  // "GF"
-          media_buffer_out_32[4] = 0xFF;
-          break;
-        // System flags
-        case 0x102:
-          // 1: GD-ROM
-          s_media_buffer[4] = 0;
-          s_media_buffer[5] = 1;
-
-          // Enable development mode (Sega Boot)
-          // This also allows region free booting
-          s_media_buffer[6] = 1;
-
-          media_buffer_out_16[4] = 0;  // Access Count
-
-          // Only used when inquiry 0x29
-          //  0: NAND/MASK BOARD(HDD)
-          //  1: NAND/MASK BOARD(MASK)
-          //  2: NAND/MASK BOARD(NAND)
-          //  3: NAND/MASK BOARD(NAND)
-          //  4: DIMM BOARD (TYPE 3)
-          //  5: DIMM BOARD (TYPE 3)
-          //  6: DIMM BOARD (TYPE 3)
-          //  7: N/A
-          //  8: Unknown
-          s_media_buffer[7] = 1;
-          break;
-        // Media board serial
-        case 0x103:
-          memcpy(s_media_buffer + 4, "A85E-01A62204904", 16);
-          break;
-        case 0x104:
-          s_media_buffer[4] = 1;
-          break;
-        }
-
-        memcpy(memory.GetPointer(address), s_media_buffer, length);
-
-        memset(s_media_buffer + 0x20, 0, 0x20);
-
-        ExpansionInterface::GenerateInterrupt(0x04);
-        return 0;
-      }
-      else
-      {
-        memcpy(s_media_buffer + dimmoffset, memory.GetPointer(address), length);
-      }
-      return 0;
-    }
-
-    // DIMM command, used when inquiry returns 0x29000000
-    if ((offset >= 0x89000000) && (offset <= 0x89000200))
-    {
-      u32 dimmoffset = offset - 0x89000000;
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write MEDIA BOARD COMM AREA (3) ({:08x})", dimmoffset);
-      PrintMBBuffer(address, length);
-
-      memcpy(s_media_buffer + dimmoffset, memory.GetPointer(address), length);
-
+      FileWriteData(memory, &s_dimm, offset - DIMMMemory, address, length);
       return 0;
     }
 
     // Firmware Write
-    if ((offset >= 0x84800000) && (offset <= 0x84818000))
+    if (offset >= FirmwareAddress && offset < 0x84818000)
     {
-      u32 dimmoffset = offset - 0x84800000;
-
-      INFO_LOG_FMT(DVDINTERFACE, "GC-AM: Write Firmware ({:08x})", dimmoffset);
+      INFO_LOG_FMT(AMMEDIABOARD, "GC-AM: Write Firmware ({:08x})", offset);
       PrintMBBuffer(address, length);
       return 0;
     }
 
     // DIMM memory (8MB)
-    if ((offset >= 0xFF000000) && (offset <= 0xFF800000))
+    if (offset >= DIMMMemory2 && offset < 0xFF800000)
     {
-      u32 dimmoffset = offset - 0xFF000000;
-      s_dimm->Seek(dimmoffset, File::SeekOrigin::Begin);
-      s_dimm->WriteBytes(memory.GetPointer(address), length);
-      s_dimm->Flush();
+      FileWriteData(memory, &s_dimm, offset - DIMMMemory2, address, length);
       return 0;
     }
-    // Network control
-    if ((offset == 0xFFFF0000) && (length == 0x20))
+
+    if (offset == NetworkControl && length == 0x20)
     {
-      s_netctrl->Seek(0, File::SeekOrigin::Begin);
-      s_netctrl->WriteBytes(memory.GetPointer(address), length);
-      s_netctrl->Flush();
+      FileWriteData(memory, &s_netctrl, 0, address, length);
       return 0;
     }
+
+    if (offset == DIMMCommandExecute1 && length == 0x20)
+    {
+      if (memory.Read_U8(address) == 1)
+      {
+        const AMMBCommand ammb_command = Common::BitCastPtr<AMMBCommand>(s_media_buffer + 0x22);
+
+        DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Execute command: (1):{0:04X}",
+                      static_cast<u16>(ammb_command));
+
+        memset(s_media_buffer, 0, 0x20);
+
+        // Counter/Command
+        s_media_buffer_32[0] = s_media_buffer_32[8] | 0x80000000;  // Set command okay flag
+
+        // Handle command
+        switch (ammb_command)
+        {
+        case AMMBCommand::Unknown_000:
+          s_media_buffer_32[1] = 1;
+          break;
+        case AMMBCommand::GetDIMMSize:
+          s_media_buffer_32[1] = 0x20000000;
+          break;
+        case AMMBCommand::GetMediaBoardStatus:
+          s_media_buffer_32[1] = LoadedGameProgram;
+          s_media_buffer_32[2] = 100;
+          break;
+          // SegaBoot version: 3.09
+        case AMMBCommand::GetSegaBootVersion:
+          // Version
+          s_media_buffer[4] = 0x03;
+          s_media_buffer[5] = 0x09;
+          // Unknown
+          s_media_buffer[6] = 1;
+          s_media_buffer_32[2] = 1;
+          s_media_buffer_32[4] = 0xFF;
+          break;
+        case AMMBCommand::GetSystemFlags:
+          s_media_buffer[4] = 1;
+          s_media_buffer[5] = GDROM;
+          // Enable development mode (Sega Boot)
+          // This also allows region free booting
+          s_media_buffer[6] = 1;
+          s_media_buffer[8] = 0;  // Access Count
+          break;
+        case AMMBCommand::GetMediaBoardSerial:
+          memcpy(s_media_buffer + 4, "A89E-27A50364511", 16);
+          break;
+        case AMMBCommand::GetNetworkConfig:
+          s_media_buffer[4] = 1;
+          break;
+        case AMMBCommand::TestHardware:
+        {
+          // Execute1 command buffer layout (result slot at +0x20):
+          //   [8] = command word, [9] = test_type, [10] = string_ptr
+          const u32 test_type = s_media_buffer_32[9];
+          const u32 string_ptr = s_media_buffer_32[10];
+
+          DEBUG_LOG_FMT(AMMEDIABOARD,
+                        "GC-AM: TestHardware (Execute1 inner): type={:08x} str_ptr={:08x}",
+                        test_type, string_ptr);
+
+          if (string_ptr != 0)
+          {
+            memory.Write_U32_Swap(TEST_OK_WORD0, string_ptr);
+            memory.Write_U32_Swap(TEST_OK_WORD1, string_ptr + 4);
+          }
+
+          // Phase 1: Echo test_type back. The 0x80 flag is set below.
+          s_media_buffer_32[1] = test_type;
+
+          // Schedule phase 2 via CoreTiming.
+          {
+            auto& core_timing = system.GetCoreTiming();
+            core_timing.RemoveEvent(s_et_test_hw_phase2);
+            const s64 phase2_delay =
+                system.GetSystemTimers().GetTicksPerSecond() / 10000;         // ~100us
+            core_timing.ScheduleEvent(phase2_delay, s_et_test_hw_phase2, 0);  // 0 = Execute1
+          }
+          break;
+        }
+        default:
+          // Commands with 0x80 in the high byte are cleanup acknowledgments.
+          if (static_cast<u16>(ammb_command) & 0x8000)
+          {
+            DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Cleanup command {:04x} (Execute1)",
+                          static_cast<u16>(ammb_command));
+          }
+          else
+          {
+            ERROR_LOG_FMT(AMMEDIABOARD, "Unhandled Media Board Command:{0:04x}",
+                          static_cast<u16>(ammb_command));
+            PanicAlertFmtT("Unhandled Media Board Command:{0:04x}", static_cast<u16>(ammb_command));
+          }
+          break;
+        }
+
+        memset(s_media_buffer + 0x20, 0, 0x20);
+
+        // Save Execute1 response before it gets clobbered by Execute2 operations
+        memcpy(s_exec1_last_response.data(), s_media_buffer_32.data(),
+               sizeof(s_exec1_last_response));
+
+        ExpansionInterface::GenerateInterrupt(0x04);
+        return 0;
+      }
+    }
+
+    if (const auto mediaboard_span = GetSpanForMediaboardAddress(offset); !mediaboard_span.empty())
+    {
+      // Persist network config to trinetcfg.bin for SET IP ADDRESS.
+      // The DMA Write (0x80 bytes) arrives before the corresponding command (0x0204),
+      // so we detect it here by size and non-zero status byte.
+      if (length == 0x80 && memory.Read_U8(address) != 0 && s_netcfg.IsOpen())
+      {
+        DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: NetConfig persist to trinetcfg.bin (status={})",
+                      memory.Read_U8(address));
+        FileWriteData(memory, &s_netcfg, 0, address, length);
+      }
+
+      DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: Write MediaBoard ({:08x},{:08x})", offset, length);
+      SafeCopyFromEmu(memory, mediaboard_span.data(), address, mediaboard_span.size(), 0, length);
+      PrintMBBuffer(address, length);
+      return 0;
+    }
+
     // Max GC disc offset
     if (offset >= 0x57058000)
     {
       PrintMBBuffer(address, length);
-      PanicAlertFmtT("Unhandled Media Board Write:{0:08x}", offset);
+      ERROR_LOG_FMT(AMMEDIABOARD, "Unhandled Media Board Write: offset={0:08x} length={0:08x}",
+                    offset, length);
+      PanicAlertFmtT("Unhandled Media Board Write: offset={0:08x} length={0:08x}", offset, length);
     }
     break;
-  // Execute
-  case 0xAB:
-    if ((offset == 0) && (length == 0))
-    {
-      // Recast for easier access
-      u32* media_buffer_in_32 = (u32*)(s_media_buffer + 0x20);
-      u16* media_buffer_in_16 = (u16*)(s_media_buffer + 0x20);
-      u32* media_buffer_out_32 = (u32*)(s_media_buffer);
-      u16* media_buffer_out_16 = (u16*)(s_media_buffer);
+  case AMMBDICommand::Execute:
+  {
+    const auto ammb_command = static_cast<AMMBCommand>(s_media_buffer_32[8] >> 16);
+    if (ammb_command == AMMBCommand::Unknown_000)
+      break;
 
+    if (offset == 0 && length == 0)
+    {
       memset(s_media_buffer, 0, 0x20);
 
-      media_buffer_out_16[0] = media_buffer_in_16[0];
+      // Counter/Command
+      s_media_buffer_32[0] = s_media_buffer_32[8] | 0x80000000;  // Set command okay flag
 
-      // Command
-      media_buffer_out_16[1] = media_buffer_in_16[1] | 0x8000;  // Set command okay flag
-
-      if (media_buffer_in_16[1])
-        INFO_LOG_FMT(DVDINTERFACE, "GCAM: Execute command:{:03X}", media_buffer_in_16[1]);
-
-      switch (static_cast<AMMBCommand>(media_buffer_in_16[1]))
+      switch (ammb_command)
       {
       case AMMBCommand::Unknown_000:
-        media_buffer_out_32[1] = 1;
+        s_media_buffer_32[1] = 1;
         break;
       case AMMBCommand::GetDIMMSize:
-        media_buffer_out_32[1] = 0x20000000;
+        s_media_buffer_32[1] = 0x20000000;
         break;
-      //
-      // 0x00: "Initializing media board. Please wait.."
-      // 0x01: "Checking network. Please wait..."
-      // 0x02: "Found a system disc. Insert a game disc"
-      // 0x03: "Testing a game program. {:d}%%"
-      // 0x04: "Loading a game program. {:d}%%"
-      // 0x05: go
-      // 0x06: error xx
-      //
       case AMMBCommand::GetMediaBoardStatus:
       {
-        // Fake loading the game to have a chance to enter test mode
-        static u32 status = 4;
-        static u32 progress = 80;
-        // Status
-        media_buffer_out_32[1] = status;
-        // Progress in %
-        media_buffer_out_32[2] = progress;
-        if (progress < 100)
+        s_media_buffer_32[1] = s_board_status;
+        s_media_buffer_32[2] = s_load_progress;
+        if (s_load_progress < 100)
         {
-          progress++;
+          s_load_progress++;
         }
         else
         {
-          status = 5;
+          s_board_status = LoadedGameProgram;
         }
       }
       break;
       // SegaBoot version: 3.11
       case AMMBCommand::GetSegaBootVersion:
         // Version
-        media_buffer_out_16[2] = Common::swap16(0x1103);
+        s_media_buffer[4] = 0x03;
+        s_media_buffer[5] = 0x11;
         // Unknown
-        media_buffer_out_16[3] = 1;
-        media_buffer_out_32[2] = 1;
-        media_buffer_out_32[4] = 0xFF;
+        s_media_buffer[6] = 1;
+        s_media_buffer_32[2] = 1;
+        s_media_buffer_32[4] = 0xFF;
         break;
       case AMMBCommand::GetSystemFlags:
-        // 1: GD-ROM
         s_media_buffer[4] = 1;
-        s_media_buffer[5] = 1;
+        s_media_buffer[5] = GDROM;
         // Enable development mode (Sega Boot)
         // This also allows region free booting
         s_media_buffer[6] = 1;
-        media_buffer_out_16[4] = 0;  // Access Count
+        s_media_buffer[8] = 0;  // Access Count
         break;
       case AMMBCommand::GetMediaBoardSerial:
         memcpy(s_media_buffer + 4, "A89E-27A50364511", 16);
         break;
-      case AMMBCommand::Unknown_104:
+      case AMMBCommand::GetNetworkConfig:
         s_media_buffer[4] = 1;
+        break;
+      case AMMBCommand::NetworkReInit:
         break;
       case AMMBCommand::TestHardware:
         // Test type
@@ -1494,297 +2137,144 @@ u32 ExecuteCommand(std::array<u32, 3>& DICMDBUF, u32 address, u32 length)
         // 0x01: Media board
         // 0x04: Network
 
-        // ERROR_LOG_FMT(DVDINTERFACE, "GC-AM: 0x301: ({:08x})", *(u32*)(s_media_buffer+0x24) );
-
+        DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM: TestHardware: ({:08x})", s_media_buffer_32[11]);
         // Pointer to a memory address that is directly displayed on screen as a string
-        // ERROR_LOG_FMT(DVDINTERFACE, "GC-AM:        ({:08x})", *(u32*)(s_media_buffer+0x28) );
+        DEBUG_LOG_FMT(AMMEDIABOARD, "GC-AM:               ({:08x})", s_media_buffer_32[12]);
 
-        // On real system it shows the status about the DIMM/GD-ROM here
-        // We just show "TEST OK"
-        memory.Write_U32(0x54534554, media_buffer_in_32[4]);
-        memory.Write_U32(0x004B4F20, media_buffer_in_32[4] + 4);
+        // On real systems it shows the status about the DIMM/GD-ROM here
+        memory.Write_U32_Swap(TEST_OK_WORD0, s_media_buffer_32[12]);
+        memory.Write_U32_Swap(TEST_OK_WORD1, s_media_buffer_32[12] + 4);
 
-        media_buffer_out_32[1] = media_buffer_in_32[1];
+        s_media_buffer_32[1] = s_media_buffer_32[9];
         break;
       case AMMBCommand::Closesocket:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_in_32[2])];
-
-        int ret = closesocket(fd);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: closesocket( {}({}) ):{}\n", fd, media_buffer_in_32[2],
-                       ret);
-
-        s_sockets[media_buffer_in_32[2]] = SOCKET_ERROR;
-
-        media_buffer_out_32[1] = ret;
-        s_last_error = SSC_SUCCESS;
-      }
-      break;
+        AMMBCommandClosesocket(10);
+        break;
       case AMMBCommand::Connect:
-      {
-        struct sockaddr_in addr;
-
-        u32 fd = s_sockets[SocketCheck(media_buffer_in_32[2])];
-        u32 off = media_buffer_in_32[3] - NetworkCommandAddress;
-        u32 len = media_buffer_in_32[4];
-
-        int ret = 0;
-        int err = 0;
-
-        memcpy((void*)&addr, s_network_command_buffer + off, sizeof(struct sockaddr_in));
-
-        ret = NetDIMMConnect(fd, &addr, len);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: connect( {}({}), ({},{}:{}), {} ):{} ({})\n", fd,
-                       media_buffer_in_32[2], addr.sin_family, inet_ntoa(addr.sin_addr),
-                       Common::swap16(addr.sin_port), len, ret, err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_out_32[1] = ret;
-      }
-      break;
+        AMMBCommandConnect(10);
+        break;
       case AMMBCommand::Recv:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_in_32[2])];
-        u32 off = media_buffer_in_32[3];
-        u32 len = media_buffer_in_32[4];
-
-        if (len >= sizeof(s_network_buffer))
-        {
-          len = sizeof(s_network_buffer);
-        }
-
-        int ret = 0;
-        char* buffer = (char*)(s_network_buffer + off);
-
-        if (off >= NetworkBufferAddress5 && off < NetworkBufferAddress5 + sizeof(s_network_buffer))
-        {
-          buffer = (char*)(s_network_buffer + off - NetworkBufferAddress5);
-        }
-        else
-        {
-          PanicAlertFmt("RECV: Buffer overrun:{0} {1} ", off, len);
-        }
-
-        int err = 0;
-
-        ret = recv(fd, buffer, len, 0);
-        err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: recv( {}, 0x{:08x}, {} ):{} {}\n", fd, off, len, ret,
-                       err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_out_32[1] = ret;
-      }
-      break;
+        AMMBCommandRecv(10);
+        break;
       case AMMBCommand::Send:
-      {
-        u32 fd = s_sockets[SocketCheck(media_buffer_in_32[2])];
-        u32 off = media_buffer_in_32[3];
-        u32 len = media_buffer_in_32[4];
-
-        int ret = 0;
-
-        if (off >= NetworkBufferAddress1 && off < NetworkBufferAddress1 + sizeof(s_network_buffer))
-        {
-          off -= NetworkBufferAddress1;
-        }
-        else
-        {
-          ERROR_LOG_FMT(DVDINTERFACE, "GC-AM: send(error) unhandled destination:{:08x}\n", off);
-        }
-
-        ret = send(fd, (char*)(s_network_buffer + off), len, 0);
-        int err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: send( {}({}), 0x{:08x}, {} ): {} {}\n", fd,
-                       media_buffer_in_32[2], off, len, ret, err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_out_32[1] = ret;
-      }
-      break;
+        AMMBCommandSend(10);
+        break;
       case AMMBCommand::Socket:
-      {
-        // Protocol is not sent
-        u32 af = media_buffer_in_32[2];
-        u32 type = media_buffer_in_32[3];
-
-        SOCKET fd = socket_(af, type, IPPROTO_TCP);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: socket( {}, {}, 6 ):{}\n", af, type, fd);
-
-        s_media_buffer[1] = 0;
-        media_buffer_out_32[1] = fd;
-      }
-      break;
+        AMMBCommandSocket(10);
+        break;
       case AMMBCommand::Select:
-      {
-        u32 nfds = s_sockets[SocketCheck(media_buffer_in_32[2] - 1)];
-
-        fd_set* readfds = nullptr;
-        fd_set* writefds = nullptr;
-        fd_set* exceptfds = nullptr;
-        timeval* timeout = nullptr;
-
-        // Only one of 3, 4, 5 is ever set alongside 6
-        if (media_buffer_in_32[3] && media_buffer_in_32[6])
-        {
-          u32 ROffset = media_buffer_in_32[6] - NetworkCommandAddress;
-
-          readfds = (fd_set*)(s_network_command_buffer + ROffset);
-          FD_ZERO(readfds);
-          FD_SET(nfds, readfds);
-
-          timeout =
-              (timeval*)(s_network_command_buffer + media_buffer_in_32[3] - NetworkCommandAddress);
-        }
-        else if (media_buffer_in_32[4] && media_buffer_in_32[6])
-        {
-          u32 WOffset = media_buffer_in_32[6] - NetworkCommandAddress;
-          writefds = (fd_set*)(s_network_command_buffer + WOffset);
-          FD_ZERO(writefds);
-          FD_SET(nfds, writefds);
-
-          timeout =
-              (timeval*)(s_network_command_buffer + media_buffer_in_32[4] - NetworkCommandAddress);
-        }
-        else if (media_buffer_in_32[5] && media_buffer_in_32[6])
-        {
-          u32 EOffset = media_buffer_in_32[6] - NetworkCommandAddress;
-          exceptfds = (fd_set*)(s_network_command_buffer + EOffset);
-          FD_ZERO(exceptfds);
-          FD_SET(nfds, exceptfds);
-
-          timeout =
-              (timeval*)(s_network_command_buffer + media_buffer_in_32[5] - NetworkCommandAddress);
-        }
-
-        /*
-          BUG?: F-Zero AX Monster calls select with a two second timeout for unknown reasons, which
-          slows down the game a lot
-        */
-        if (AMMediaboard::GetGameType() == FZeroAXMonster)
-        {
-          timeout->tv_sec = 0;
-          timeout->tv_usec = 30;
-        }
-
-
-        int ret = select(nfds + 1, readfds, writefds, exceptfds, timeout);
-
-        int err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE,
-                       "GC-AM: select( {}({}), 0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x} ):{} {} \n",
-                       nfds, media_buffer_in_32[2], media_buffer_in_32[3], media_buffer_in_32[4],
-                       media_buffer_in_32[5], media_buffer_in_32[6], ret, err);
-        // hexdump( NetworkCMDBuffer, 0x40 );
-
-        s_media_buffer[1] = 0;
-        media_buffer_out_32[1] = ret;
-      }
-      break;
+        AMMBCommandSelect(10);
+        break;
       case AMMBCommand::SetSockOpt:
-      {
-        SOCKET fd = (SOCKET)(s_sockets[SocketCheck(media_buffer_in_32[2])]);
-        int level = (int)(media_buffer_in_32[3]);
-        int optname = (int)(media_buffer_in_32[4]);
-        const char* optval =
-            (char*)(s_network_command_buffer + media_buffer_in_32[5] - NetworkCommandAddress);
-        int optlen = (int)(media_buffer_in_32[6]);
-
-        int ret = setsockopt(fd, level, optname, optval, optlen);
-
-        int err = WSAGetLastError();
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: setsockopt( {:d}, {:04x}, {}, {:p}, {} ):{:d} ({})\n",
-                       fd, level, optname, optval, optlen, ret, err);
-
-        s_media_buffer[1] = s_media_buffer[8];
-        media_buffer_out_32[1] = ret;
-      }
-      break;
+        AMMBCommandSetSockOpt(10);
+        break;
       case AMMBCommand::ModifyMyIPaddr:
-      {
-        u32 NetBufferOffset = media_buffer_in_32[2] - NetworkCommandAddress;
-
-        char* IP = (char*)(s_network_command_buffer + NetBufferOffset);
-
-        NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: modifyMyIPaddr({})\n", IP);
-      }
-      break;
+        AMMBCommandModifyMyIPaddr(10);
+        break;
       // Empty reply
       case AMMBCommand::InitLink:
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM: 0x601");
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: InitLink");
         break;
       case AMMBCommand::Unknown_605:
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM: 0x605");
+        NOTICE_LOG_FMT(AMMEDIABOARD, "GC-AM: 0x605");
         break;
       case AMMBCommand::SetupLink:
       {
-        struct sockaddr_in addra, addrb;
-        addra.sin_addr.s_addr = media_buffer_in_32[4];
-        addrb.sin_addr.s_addr = media_buffer_in_32[5];
+        const auto addra = std::bit_cast<Common::IPAddress>(s_media_buffer_32[12]);
+        const auto addrb = std::bit_cast<Common::IPAddress>(s_media_buffer_32[13]);
 
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM: 0x606:");
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:  Size: ({}) ", media_buffer_in_16[2]);  // size
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:  Port: ({})",
-                     Common::swap16(media_buffer_in_16[3]));                         // port
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:LinkNum:({:02x})", s_media_buffer[0x28]);  // linknum
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:        ({:02x})", s_media_buffer[0x29]);
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:        ({:04x})", media_buffer_in_16[5]);
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:   IP:  ({})", inet_ntoa(addra.sin_addr));  // IP
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:   IP:  ({})", inet_ntoa(addrb.sin_addr));  // Target IP
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:        ({:08x})",
-                     Common::swap32(media_buffer_in_32[6]));  // some RAM address
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:        ({:08x})",
-                     Common::swap32(media_buffer_in_32[7]));  // some RAM address
+        const u16 size = s_media_buffer[0x24] | s_media_buffer[0x25] << 8;
+        const u16 port = Common::swap16(s_media_buffer[0x27] | s_media_buffer[0x26] << 8);
+        const u16 unknown = s_media_buffer[0x2D] | s_media_buffer[0x2C] << 8;
 
-        media_buffer_out_32[1] = 0;
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: SetupLink:");
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:  Size: ({}) ", size);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:  Port: ({})", port);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:LinkNum:({:02x})", s_media_buffer[0x28]);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:        ({:02x})", s_media_buffer[0x2A]);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:        ({:04x})", unknown);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:   IP:  ({})",
+                       Common::IPAddressToString(addra));  // IP ?
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:   IP:  ({})",
+                       Common::IPAddressToString(addrb));  // Target IP
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:        ({:08x})",
+                       Common::swap32(s_media_buffer_32[14]));  // some RAM address
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:        ({:08x})",
+                       Common::swap32(s_media_buffer_32[15]));  // some RAM address
+
+        s_media_buffer_32[1] = 0;
       }
       break;
       // This sends a UDP packet to previously defined Target IP/Port
       case AMMBCommand::SearchDevices:
       {
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM: 0x607: ({})", media_buffer_in_16[2]);
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:        ({})", media_buffer_in_16[3]);
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM:        ({:08x})", media_buffer_in_32[2]);
+        const u16 unknown = s_media_buffer[0x25] | s_media_buffer[0x24] << 8;
+        const u16 off = s_media_buffer[0x26] | s_media_buffer[0x27] << 8;
+        const u32 addr = s_media_buffer_32[10];
 
-        u8* Data = (u8*)(s_network_buffer + media_buffer_in_32[2] - 0x1FD00000);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: SearchDevices: ({})", unknown);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:        Offset: ({:04x})", off);
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM:                ({:08x})", addr);
+
+        const auto data_span = GetSpanForMediaboardAddress(off + addr);
+        if (data_span.size() < 0x20)
+        {
+          ERROR_LOG_FMT(AMMEDIABOARD_NET, "SearchDevices: Bad data offset: {:08x}", off + addr);
+          break;
+        }
+
+        const u8* const data = data_span.data();
 
         for (u32 i = 0; i < 0x20; i += 0x10)
         {
-          INFO_LOG_FMT(DVDINTERFACE, "GC-AM: {:08x} {:08x} {:08x} {:08x}", *(u32*)(Data + i),
-                       *(u32*)(Data + i + 4), *(u32*)(Data + i + 8), *(u32*)(Data + i + 12));
+          const std::array<u32, 4> data_u32 = Common::BitCastPtr<std::array<u32, 4>>(data + i);
+          NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: {:08x} {:08x} {:08x} {:08x}", data_u32[0],
+                         data_u32[1], data_u32[2], data_u32[3]);
         }
 
-        media_buffer_out_32[1] = 0;
+        s_media_buffer_32[1] = 0;
+      }
+      break;
+      case AMMBCommand::Unknown_608:
+      {
+        const u32 ip = s_media_buffer_32[10];
+        const u16 port = Common::swap16(s_media_buffer[6] | s_media_buffer[7] << 8);
+        const u16 flag = s_media_buffer[10] | s_media_buffer[11] << 8;
+
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: 0x608( {} {} {} )", ip, port, flag);
       }
       break;
       case AMMBCommand::Unknown_614:
-        INFO_LOG_FMT(DVDINTERFACE, "GC-AM: 0x614");
+        NOTICE_LOG_FMT(AMMEDIABOARD_NET, "GC-AM: 0x614");
         break;
       default:
-        ERROR_LOG_FMT(DVDINTERFACE, "GC-AM: execute buffer UNKNOWN:{:03x}",
-                      *(u16*)(s_media_buffer + 0x22));
+        ERROR_LOG_FMT(AMMEDIABOARD, "GC-AM: Execute buffer UNKNOWN:{0:04x}",
+                      static_cast<u16>(ammb_command));
         break;
       }
 
       memset(s_media_buffer + 0x20, 0, 0x20);
+
+      // Save Execute1 response for DI Execute path
+      memcpy(s_exec1_last_response.data(), s_media_buffer_32.data(), sizeof(s_exec1_last_response));
       return 0;
     }
 
-    PanicAlertFmtT("Unhandled Media Board Execute:{0:08x}", *(u16*)(s_media_buffer + 0x22));
+    ERROR_LOG_FMT(AMMEDIABOARD, "Unhandled Media Board Execute:{0:04x}",
+                  static_cast<u16>(ammb_command));
+    PanicAlertFmtT("Unhandled Media Board Execute:{0:04x}", static_cast<u16>(ammb_command));
+    break;
+  }
+  default:
+    ERROR_LOG_FMT(AMMEDIABOARD, "Unhandled Media Board Command:{0:02x}", command);
+    PanicAlertFmtT("Unhandled Media Board Command:{0:02x}", command);
     break;
   }
 
   return 0;
 }
 
-u32 GetMediaType(void)
+u32 GetMediaType()
 {
   switch (GetGameType())
   {
@@ -1792,109 +2282,143 @@ u32 GetMediaType(void)
   case FZeroAX:
   case VirtuaStriker3:
   case VirtuaStriker4:
+  case VirtuaStriker4_2006:
   case GekitouProYakyuu:
   case KeyOfAvalon:
     return GDROM;
-    break;
 
   case MarioKartGP:
   case MarioKartGP2:
   case FZeroAXMonster:
     return NAND;
-    break;
   }
-  // Never reached
 }
 
-u32 GetGameType(void)
+// This is checking for the real game IDs (See boot.id within the game)
+u32 GetGameType()
 {
-  u64 game_id = 0;
+  u16 triforce_id = 0;
+  const std::string& game_id = SConfig::GetInstance().GetGameID();
 
-  // Convert game ID into hex
-  if (strlen(SConfig::GetInstance().GetGameID().c_str()) > 4)
+  if (game_id.length() == 6)
   {
-    game_id = 0x30303030;
+    triforce_id = game_id[1] << 8 | game_id[2];
   }
   else
   {
-    sscanf(SConfig::GetInstance().GetGameID().c_str(), "%s", (char*)&game_id);
+    triforce_id = 0x454A;  // Fallback (VirtuaStriker3)
   }
 
-  // This is checking for the real game IDs (See boot.id within the game)
-  switch (Common::swap32((u32)game_id))
+  auto it = s_game_map.find(triforce_id);
+  if (it != s_game_map.end())
   {
-  // SBGG - F-ZERO AX
-  case 0x53424747:
-    return FZeroAX;
-  // SBHA - F-ZERO AX (Monster)
-  case 0x53424841:
-    return FZeroAXMonster;
-  // SBKJ/SBKP - MARIOKART ARCADE GP
-  case 0x53424B50:
-  case 0x53424B5A:
-    return MarioKartGP;
-  // SBNJ/SBNL - MARIOKART ARCADE GP2
-  case 0x53424E4A:
-  case 0x53424E4C:
-    return MarioKartGP2;
-  // SBEJ/SBEY - Virtua Striker 2002
-  case 0x5342454A:
-  case 0x53424559:
-    return VirtuaStriker3;
-  // SBLJ/SBLK/SBLL - VIRTUA STRIKER 4 Ver.2006
-  case 0x53424C4A:
-  case 0x53424C4B:
-  case 0x53424C4C:
-  // SBHJ/SBHN/SBHZ - VIRTUA STRIKER 4 VER.A
-  case 0x5342484A:
-  case 0x5342484E:
-  case 0x5342485A:
-  // SBJA/SBJJ  - VIRTUA STRIKER 4
-  case 0x53424A41:
-  case 0x53424A4A:
-    return VirtuaStriker4;
-  // SBFX/SBJN - Key of Avalon
-  case 0x53424658:
-  case 0x53424A4E:
-    return KeyOfAvalon;
-  // SBGX - Gekitou Pro Yakyuu (DIMM Upgrade 3.17)
-  case 0x53424758:
-    return GekitouProYakyuu;
-  default:
-    PanicAlertFmtT("Unknown game ID:{0:08x}, using default controls.", game_id);
-  // GSBJ/G12U - VIRTUA STRIKER 3
-  // RELS/RELJ - SegaBoot (does not have a boot.id)
-  case 0x4753424A:
-  case 0x47313255:
-  case 0x52454C53:
-  case 0x52454c4a:
-    return VirtuaStriker3;
+    return it->second;
   }
-  // never reached
+
+  PanicAlertFmtT("Unknown game ID:{0:08x}, using default controls.", triforce_id);
+  return VirtuaStriker3;  // Fallback
 }
 
-void Shutdown(void)
+bool GetTestMenu()
 {
-  if (s_netcfg)
-    s_netcfg->Close();
+  return s_test_menu;
+}
 
-  if (s_netctrl)
-    s_netctrl->Close();
-
-  if (s_extra)
-    s_extra->Close();
-
-  if (s_backup)
-    s_backup->Close();
-
-  if (s_dimm)
-    s_dimm->Close();
-
-  if (s_dimm_disc)
+static void CloseAllSockets()
+{
+  for (u32 i = FIRST_VALID_FD; i < std::size(s_sockets); ++i)
   {
-    delete[] s_dimm_disc;
-    s_dimm_disc = nullptr;
+    if (s_sockets[i] != SOCKET_ERROR)
+    {
+      closesocket(s_sockets[i]);
+      s_sockets[i] = SOCKET_ERROR;
+    }
   }
 }
 
+void Shutdown()
+{
+  s_netcfg.Close();
+  s_netctrl.Close();
+  s_extra.Close();
+  s_backup.Close();
+  s_dimm.Close();
+
+  s_dimm_disc.reset();
+
+  CloseAllSockets();
+}
+
+void DoState(PointerWrap& p)
+{
+  p.Do(s_firmware_map);
+  p.Do(s_test_menu);
+  p.Do(s_timeouts);
+  p.Do(s_last_error);
+  p.Do(s_gcam_key_a);
+  p.Do(s_gcam_key_b);
+  p.Do(s_gcam_key_c);
+  p.Do(s_firmware);
+  p.Do(s_media_buffer_32);
+  p.Do(s_exec1_last_response);
+  p.Do(s_exec2_last_response);
+  p.Do(s_network_command_buffer);
+  p.Do(s_network_buffer);
+  p.Do(s_allnet_buffer);
+  p.Do(s_allnet_settings);
+  p.Do(s_next_valid_fd);
+
+  p.Do(s_game_modified_ip_address);
+  p.Do(s_netconfig_read_pending);
+
+  p.Do(s_board_status);
+  p.Do(s_load_progress);
+
+  // TODO: Handle the files better.
+  // Data corruption is probably currently possible.
+
+  // s_netcfg
+  // s_netctrl
+  // s_extra
+  // s_backup
+  // s_dimm
+
+  // TODO: Handle sockets better.
+  // For now, we just recreate a TCP socket for any socket that existed.
+  // We should probably re-bind sockets and handle UDP sockets.
+
+  GuestFdSet created_sockets{};
+  if (p.IsWriteMode() || p.IsVerifyMode())
+  {
+    for (u32 i = FIRST_VALID_FD; i < std::size(s_sockets); ++i)
+    {
+      if (s_sockets[i] != SOCKET_ERROR)
+        created_sockets.SetFd(GuestSocket(i));
+    }
+  }
+
+  p.Do(created_sockets);
+
+  if (p.IsReadMode())
+  {
+    CloseAllSockets();
+
+    for (u32 i = FIRST_VALID_FD; i < std::size(s_sockets); ++i)
+    {
+      if (!created_sockets.IsFdSet(GuestSocket(i)))
+        continue;
+
+      s_sockets[i] = socket(AF_INET, SOCK_STREAM, 0);
+    }
+  }
+}
+
+s32 DebuggerGetSocket(u32 triforce_fd)
+{
+  if (triforce_fd < std::size(s_sockets))
+    return s32(s_sockets[triforce_fd]);
+
+  WARN_LOG_FMT(AMMEDIABOARD, "GC-AM: Bad socket fd used by the debugger: {}", triforce_fd);
+  return -1;
+}
 }  // namespace AMMediaboard

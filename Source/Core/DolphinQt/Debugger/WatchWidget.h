@@ -18,16 +18,16 @@ namespace Core
 {
 class CPUThreadGuard;
 class System;
-};  // namespace Core
+}  // namespace Core
 
 class WatchWidget : public QDockWidget
 {
   Q_OBJECT
 public:
   explicit WatchWidget(QWidget* parent = nullptr);
-  ~WatchWidget();
+  ~WatchWidget() override;
 
-  void AddWatch(QString name, u32 addr);
+  void AddWatch(const QString& name, u32 addr);
 signals:
   void RequestMemoryBreakpoint(u32 addr);
   void ShowMemory(u32 addr);

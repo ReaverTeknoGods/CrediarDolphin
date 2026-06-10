@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,7 +16,6 @@
 #endif
 
 #include "Common/CommonTypes.h"
-#include "Common/Result.h"
 
 class PointerWrap;
 
@@ -49,7 +49,7 @@ enum class ResultCode
 };
 
 template <typename T>
-using Result = Common::Result<ResultCode, T>;
+using Result = std::expected<T, ResultCode>;
 
 using Uid = u32;
 using Gid = u16;
@@ -89,11 +89,6 @@ inline bool operator==(const Modes& lhs, const Modes& rhs)
 {
   const auto fields = [](const Modes& obj) { return std::tie(obj.owner, obj.group, obj.other); };
   return fields(lhs) == fields(rhs);
-}
-
-inline bool operator!=(const Modes& lhs, const Modes& rhs)
-{
-  return !(lhs == rhs);
 }
 
 struct Metadata
@@ -188,11 +183,6 @@ inline bool operator==(const SplitPathResult& lhs, const SplitPathResult& rhs)
     return std::tie(obj.parent, obj.file_name);
   };
   return fields(lhs) == fields(rhs);
-}
-
-inline bool operator!=(const SplitPathResult& lhs, const SplitPathResult& rhs)
-{
-  return !(lhs == rhs);
 }
 
 /// Split a path into a parent path and the file name. Takes a *valid non-root* path.
@@ -299,9 +289,9 @@ Result<size_t> FileHandle::Read(T* ptr, size_t count) const
   const Result<u32> bytes = m_fs->ReadBytesFromFile(*m_fd, reinterpret_cast<u8*>(ptr),
                                                     static_cast<u32>(sizeof(T) * count));
   if (!bytes)
-    return bytes.Error();
+    return bytes;
   if (*bytes != sizeof(T) * count)
-    return ResultCode::ShortRead;
+    return std::unexpected{ResultCode::ShortRead};
   return count;
 }
 
@@ -311,7 +301,7 @@ Result<size_t> FileHandle::Write(const T* ptr, size_t count) const
   const auto result = m_fs->WriteBytesToFile(*m_fd, reinterpret_cast<const u8*>(ptr),
                                              static_cast<u32>(sizeof(T) * count));
   if (!result)
-    return result.Error();
+    return result;
   return count;
 }
 

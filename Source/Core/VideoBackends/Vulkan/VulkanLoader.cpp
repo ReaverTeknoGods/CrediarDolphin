@@ -4,19 +4,19 @@
 #define VMA_IMPLEMENTATION
 #include "VideoBackends/Vulkan/VulkanLoader.h"
 
-#include <atomic>
-#include <cstdarg>
-#include <cstdlib>
-
 #if defined(ANDROID)
 #include <adrenotools/driver.h>
 #include <dlfcn.h>
 #endif
 
-#include "Common/CommonFuncs.h"
 #include "Common/DynamicLibrary.h"
+#if defined(__APPLE__)
 #include "Common/FileUtil.h"
-#include "Common/StringUtil.h"
+#elif defined(ANDROID) && _M_ARM_64
+#include "Common/FileUtil.h"
+
+#include "VideoCommon/VideoConfig.h"
+#endif
 
 #include "VideoCommon/VideoConfig.h"
 
@@ -241,10 +241,10 @@ const char* VkResultToString(VkResult res)
   }
 }
 
-void LogVulkanResult(Common::Log::LogLevel level, const char* func_name, VkResult res,
-                     const char* msg)
+void LogVulkanResult(Common::Log::LogLevel level, const char* func_name, const int line,
+                     VkResult res, const char* msg)
 {
-  GENERIC_LOG_FMT(Common::Log::LogType::VIDEO, level, "({}) {} ({}: {})", func_name, msg,
+  GENERIC_LOG_FMT(Common::Log::LogType::VIDEO, level, "({}:{}) {} ({}: {})", func_name, line, msg,
                   static_cast<int>(res), VkResultToString(res));
 }
 

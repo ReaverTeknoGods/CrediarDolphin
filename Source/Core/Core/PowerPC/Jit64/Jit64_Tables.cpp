@@ -6,7 +6,6 @@
 #include <array>
 
 #include "Common/Assert.h"
-#include "Common/TypeUtils.h"
 #include "Core/PowerPC/Gekko.h"
 
 namespace
@@ -102,7 +101,7 @@ constexpr std::array<Jit64OpTemplate, 13> s_table4{{
     {592, &Jit64::ps_mergeXX},  // ps_merge10
     {624, &Jit64::ps_mergeXX},  // ps_merge11
 
-    {1014, &Jit64::FallBackToInterpreter},  // dcbz_l
+    {1014, &Jit64::dcbz},  // dcbz_l
 }};
 
 constexpr std::array<Jit64OpTemplate, 17> s_table4_2{{
@@ -336,10 +335,9 @@ constexpr std::array<Jit64OpTemplate, 10> s_table63_2{{
     {31, &Jit64::fmaddXX},   // fnmaddx
 }};
 
-constexpr std::array<Jit64::Instruction, 64> s_dyna_op_table = []() consteval
-{
+constexpr std::array<Jit64::Instruction, 64> s_dyna_op_table = []() consteval {
   std::array<Jit64::Instruction, 64> table{};
-  Common::Fill(table, &Jit64::FallBackToInterpreter);
+  table.fill(&Jit64::FallBackToInterpreter);
 
   for (auto& tpl : s_primary_table)
   {
@@ -351,10 +349,9 @@ constexpr std::array<Jit64::Instruction, 64> s_dyna_op_table = []() consteval
 }
 ();
 
-constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table4 = []() consteval
-{
+constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table4 = []() consteval {
   std::array<Jit64::Instruction, 1024> table{};
-  Common::Fill(table, &Jit64::FallBackToInterpreter);
+  table.fill(&Jit64::FallBackToInterpreter);
 
   for (u32 i = 0; i < 32; i++)
   {
@@ -389,10 +386,9 @@ constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table4 = []() consteval
 }
 ();
 
-constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table19 = []() consteval
-{
+constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table19 = []() consteval {
   std::array<Jit64::Instruction, 1024> table{};
-  Common::Fill(table, &Jit64::FallBackToInterpreter);
+  table.fill(&Jit64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table19)
   {
@@ -404,10 +400,9 @@ constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table19 = []() consteva
 }
 ();
 
-constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table31 = []() consteval
-{
+constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table31 = []() consteval {
   std::array<Jit64::Instruction, 1024> table{};
-  Common::Fill(table, &Jit64::FallBackToInterpreter);
+  table.fill(&Jit64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table31)
   {
@@ -419,10 +414,9 @@ constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table31 = []() consteva
 }
 ();
 
-constexpr std::array<Jit64::Instruction, 32> s_dyna_op_table59 = []() consteval
-{
+constexpr std::array<Jit64::Instruction, 32> s_dyna_op_table59 = []() consteval {
   std::array<Jit64::Instruction, 32> table{};
-  Common::Fill(table, &Jit64::FallBackToInterpreter);
+  table.fill(&Jit64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table59)
   {
@@ -434,10 +428,9 @@ constexpr std::array<Jit64::Instruction, 32> s_dyna_op_table59 = []() consteval
 }
 ();
 
-constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table63 = []() consteval
-{
+constexpr std::array<Jit64::Instruction, 1024> s_dyna_op_table63 = []() consteval {
   std::array<Jit64::Instruction, 1024> table{};
-  Common::Fill(table, &Jit64::FallBackToInterpreter);
+  table.fill(&Jit64::FallBackToInterpreter);
 
   for (const auto& tpl : s_table63)
   {

@@ -1,27 +1,27 @@
-// Copyright 2017 Dolphin Emulator Project
+// Copyright 2025 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-
 
 #pragma once
 
-#include <memory>
+#include <array>
 #include <optional>
-#include <string>
-#include <vector>
+#include <span>
+#include <string_view>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
+#include "Common/Network.h"
 
-class PointerWrap;
+#include "DiscIO/Volume.h"
 
 namespace Core
 {
+class CPUThreadGuard;
 class System;
-}
+}  // namespace Core
 
-namespace File
+namespace AMMediaboard
 {
-class IOFile;
-}
 
 enum GameType
 {
@@ -31,19 +31,61 @@ enum GameType
   MarioKartGP2,
   VirtuaStriker3,
   VirtuaStriker4,
+  VirtuaStriker4_2006,
   GekitouProYakyuu,
-  KeyOfAvalon
+  KeyOfAvalon,
+  FirmwareUpdate,
 };
+
 enum MediaType
 {
   GDROM = 1,
   NAND,
 };
 
-#define SocketCheck(x) (x <= 0x3F ? x : 0)
-
-namespace AMMediaboard
+enum MediaBoardType
 {
+  NANDMaskBoardHDD = 0,
+  NANDMaskBoardMask = 1,
+  NANDMaskBoardNAND = 2,
+  DIMMBoardType3 = 4,
+};
+
+enum MediaBoardStatus
+{
+  Initializing = 0,
+  CheckingNetwork = 1,
+  SystemDisc = 2,
+  TestingGameProgram = 3,
+  LoadingGameProgram = 4,
+  LoadedGameProgram = 5,
+  Error = 6,
+};
+
+enum InquiryType
+{
+  Version1 = 0x21484100,
+  Version2 = 0x29484100,
+};
+
+struct MediaBoardRange
+{
+  u32 start;
+  u32 end;
+  u8* buffer;
+  std::size_t buffer_size;
+
+  MediaBoardRange(u32 start_, u32 size_, std::span<u8> buffer_);
+};
+
+enum class AMMBDICommand : u16
+{
+  Inquiry = 0x12,
+  Read = 0xA8,
+  Write = 0xAA,
+  Execute = 0xAB,
+};
+
 enum class AMMBCommand : u16
 {
   Unknown_000 = 0x000,
@@ -53,11 +95,13 @@ enum class AMMBCommand : u16
   GetSegaBootVersion = 0x101,
   GetSystemFlags = 0x102,
   GetMediaBoardSerial = 0x103,
-  Unknown_104 = 0x104,
+  GetNetworkConfig = 0x104,
+
+  NetworkReInit = 0x204,
 
   TestHardware = 0x301,
 
-  // Network use by Mario Kart GPs
+  // Network used by Mario Kart GPs
   Accept = 0x401,
   Bind = 0x402,
   Closesocket = 0x403,
@@ -89,7 +133,15 @@ enum class AMMBCommand : u16
   Unknown_605 = 0x605,
   SetupLink = 0x606,
   SearchDevices = 0x607,
+  Unknown_608 = 0x608,
   Unknown_614 = 0x614,
+
+  // All.Net used by Virtua Striker 4 2006 (Japan)
+  AllNetInit = 0x700,
+  Unknown_701 = 0x701,
+  Unknown_702 = 0x702,
+  Unknown_703 = 0x703,
+  Unknown_704 = 0x704,
 
   // NETDIMM Commands
   Unknown_001 = 0x001,
@@ -99,7 +151,31 @@ enum class AMMBCommand : u16
 
 enum MediaBoardAddress : u32
 {
-  NetworkCommandAddress = 0x1F800200,
+  MediaBoardStatus1 = 0x80000000,
+  MediaBoardStatus2 = 0x80000020,
+  MediaBoardStatus3 = 0x80000040,
+
+  FirmwareStatus1 = 0x80000120,
+  FirmwareStatus2 = 0x80000140,
+
+  BackupMemory = 0x000006A0,
+
+  DIMMMemory = 0x1F000000,
+  DIMMMemory2 = 0xFF000000,
+
+  DIMMExtraSettings = 0x1FFEFFE0,
+
+  AllNetSettings = 0x1EFF8000,
+
+  NetworkControl = 0xFFFF0000,
+
+  DIMMCommandVersion1 = 0x1F900000,
+  DIMMCommandVersion2 = 0x84000000,
+  DIMMCommandVersion2_2 = 0x89000000,
+  DIMMCommandExecute1 = 0x84000040,
+  DIMMCommandExecute2 = 0x88000000,
+
+  NetworkCommandAddress1 = 0x1F800200,
   NetworkCommandAddress2 = 0x89040200,
 
   NetworkBufferAddress1 = 0x1FA00000,
@@ -107,6 +183,13 @@ enum MediaBoardAddress : u32
   NetworkBufferAddress3 = 0x89100000,
   NetworkBufferAddress4 = 0x89180000,
   NetworkBufferAddress5 = 0x1FB00000,
+
+  AllNetBuffer = 0x89010000,
+
+  FirmwareAddress = 0x84800000,
+
+  FirmwareMagicWrite1 = 0x00600000,
+  FirmwareMagicWrite2 = 0x00700000,
 };
 
 // Mario Kart GP2 has a complete list of them
@@ -116,7 +199,8 @@ enum SocketStatusCodes
 {
   SSC_E_4 = -4,  // Failure (abnormal argument)
   SSC_E_3 = -3,  // Success (unsupported command)
-  SSC_E_2 = -2,  // Failure (failed to send, abnormal argument, or communication condition violation)
+  SSC_E_2 =
+      -2,  // Failure (failed to send, abnormal argument, or communication condition violation)
   SSC_E_1 = -1,  // Failure (error termination)
 
   SSC_EINTR = 4,    // An interrupt occurred before data reception was completed
@@ -124,10 +208,12 @@ enum SocketStatusCodes
   SSC_E_11 = 11,    // Send operation was blocked on a non-blocking mode socket
   SSC_EACCES = 13,  // The socket does not support broadcast addresses, but the destination address
                     // is a broadcast address
-  SSC_EFAULT = 14,  // The name argument specifies a location other than an address used by the process.
+  SSC_EFAULT =
+      14,  // The name argument specifies a location other than an address used by the process.
   SSC_E_23 = 23,     // System file table is full.
   SSC_AEMFILE = 24,  // Process descriptor table is full.
-  SSC_EMSGSIZE = 36,  // Socket tried to send message without splitting, but message size is too large.
+  SSC_EMSGSIZE =
+      36,  // Socket tried to send message without splitting, but message size is too large.
   SSC_EAFNOSUPPORT = 47,   // Address prohibited for use on this socket.
   SSC_EADDRINUSE = 48,     // Address already in use.
   SSC_EADDRNOTAVAIL = 49,  // Prohibited address.
@@ -146,12 +232,43 @@ enum SocketStatusCodes
   SSC_SUCCESS = 70,
 };
 
-void Init(void);
+static constexpr std::size_t SOCKET_FD_MAX = 64;
+
+void Init();
 void FirmwareMap(bool on);
-u8* InitDIMM(u32 size);
-void InitKeys(u32 KeyA, u32 KeyB, u32 KeyC);
-u32 ExecuteCommand(std::array<u32, 3>& DICMDBUF, u32 Address, u32 Length);
-u32 GetGameType(void);
-u32 GetMediaType(void);
-void Shutdown(void);
+void InitDIMM(const DiscIO::Volume& volume);
+void InitKeys(u32 key_a, u32 key_b, u32 key_c);
+u32 ExecuteCommand(std::array<u32, 3>& dicmd_buf, u32* diimm_buf, u32 address, u32 length);
+u32 GetGameType();
+u32 GetMediaType();
+bool GetTestMenu();
+void Shutdown();
+void DoState(PointerWrap& p);
+
+struct ParsedIPRedirection
+{
+  std::string_view original;
+  std::string_view replacement;
+  std::string_view description;
+};
+
+std::optional<ParsedIPRedirection> ParseIPRedirection(std::string_view str);
+
+struct IPRedirection
+{
+  Common::IPv4PortRange original;
+  Common::IPv4PortRange replacement;
+
+  // Caller should check if it matches first!
+  Common::IPv4Port Apply(Common::IPv4Port subject) const;
+  Common::IPv4Port Reverse(Common::IPv4Port subject) const;
+  std::string ToString() const;
+};
+
+using IPRedirections = std::vector<IPRedirection>;
+
+IPRedirections GetIPRedirections();
+
+s32 DebuggerGetSocket(u32 triforce_fd);
+
 };  // namespace AMMediaboard

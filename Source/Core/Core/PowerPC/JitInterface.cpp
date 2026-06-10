@@ -3,16 +3,12 @@
 
 #include "Core/PowerPC/JitInterface.h"
 
-#include <algorithm>
 #include <string>
 #include <unordered_set>
-
-#include <fmt/format.h>
 
 #include "Common/Assert.h"
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
-#include "Common/MsgHandler.h"
 
 #include "Core/Core.h"
 #include "Core/PowerPC/CPUCoreBase.h"
@@ -80,6 +76,16 @@ CPUCoreBase* JitInterface::GetCore() const
 {
   return m_jit.get();
 }
+
+#ifndef _ARCH_32
+bool JitInterface::WantsPageTableMappings() const
+{
+  if (!m_jit)
+    return false;
+
+  return m_jit->WantsPageTableMappings();
+}
+#endif
 
 void JitInterface::UpdateMembase()
 {
@@ -182,46 +188,24 @@ void JitInterface::JitBlockLogDump(const Core::CPUThreadGuard& guard, std::FILE*
   }
 }
 
-std::variant<JitInterface::GetHostCodeError, JitInterface::GetHostCodeResult>
-JitInterface::GetHostCode(u32 address) const
+void JitInterface::WipeBlockProfilingData(const Core::CPUThreadGuard& guard)
 {
-  if (!m_jit)
-  {
-    return GetHostCodeError::NoJitActive;
-  }
+  if (m_jit)
+    m_jit->GetBlockCache()->WipeBlockProfilingData(guard);
+}
 
-  auto& ppc_state = m_system.GetPPCState();
-  JitBlock* block =
-      m_jit->GetBlockCache()->GetBlockFromStartAddress(address, ppc_state.feature_flags);
-  if (!block)
-  {
-    for (int i = 0; i < 500; i++)
-    {
-      block = m_jit->GetBlockCache()->GetBlockFromStartAddress(address - 4 * i,
-                                                               ppc_state.feature_flags);
-      if (block)
-        break;
-    }
+void JitInterface::RunOnBlocks(const Core::CPUThreadGuard& guard,
+                               const std::function<void(const JitBlock&)>& f) const
+{
+  if (m_jit)
+    m_jit->GetBlockCache()->RunOnBlocks(guard, f);
+}
 
-    if (block)
-    {
-      if (!(block->effectiveAddress <= address &&
-            block->originalSize + block->effectiveAddress >= address))
-        block = nullptr;
-    }
-
-    // Do not merge this "if" with the above - block changes inside it.
-    if (!block)
-    {
-      return GetHostCodeError::NoTranslation;
-    }
-  }
-
-  GetHostCodeResult result;
-  result.code = block->normalEntry;
-  result.code_size = block->codeSize;
-  result.entry_address = block->effectiveAddress;
-  return result;
+std::size_t JitInterface::GetBlockCount() const
+{
+  if (m_jit)
+    return m_jit->GetBlockCache()->GetBlockCount();
+  return 0;
 }
 
 bool JitInterface::HandleFault(uintptr_t access_address, SContext* ctx)
@@ -255,6 +239,33 @@ void JitInterface::ClearSafe()
 {
   if (m_jit)
     m_jit->GetBlockCache()->Clear();
+}
+
+void JitInterface::EraseSingleBlock(const JitBlock& block)
+{
+  if (m_jit)
+    m_jit->EraseSingleBlock(block);
+}
+
+std::vector<JitBase::MemoryStats> JitInterface::GetMemoryStats() const
+{
+  if (m_jit)
+    return m_jit->GetMemoryStats();
+  return {};
+}
+
+std::size_t JitInterface::DisassembleNearCode(const JitBlock& block, std::ostream& stream) const
+{
+  if (m_jit)
+    return m_jit->DisassembleNearCode(block, stream);
+  return 0;
+}
+
+std::size_t JitInterface::DisassembleFarCode(const JitBlock& block, std::ostream& stream) const
+{
+  if (m_jit)
+    return m_jit->DisassembleFarCode(block, stream);
+  return 0;
 }
 
 void JitInterface::InvalidateICache(u32 address, u32 size, bool forced)
@@ -316,8 +327,7 @@ void JitInterface::CompileExceptionCheck(ExceptionType type)
   }
 
   auto& ppc_state = m_system.GetPPCState();
-  if (ppc_state.pc != 0 &&
-      (exception_addresses->find(ppc_state.pc)) == (exception_addresses->end()))
+  if (ppc_state.pc != 0 && !exception_addresses->contains(ppc_state.pc))
   {
     if (type == ExceptionType::FIFOWrite)
     {
@@ -326,7 +336,8 @@ void JitInterface::CompileExceptionCheck(ExceptionType type)
 
       // Check in case the code has been replaced since: do we need to do this?
       const OpType optype =
-          PPCTables::GetOpInfo(PowerPC::MMU::HostRead_U32(guard, ppc_state.pc), ppc_state.pc)->type;
+          PPCTables::GetOpInfo(PowerPC::MMU::HostRead<u32>(guard, ppc_state.pc), ppc_state.pc)
+              ->type;
       if (optype != OpType::Store && optype != OpType::StoreFP && optype != OpType::StorePS)
         return;
     }

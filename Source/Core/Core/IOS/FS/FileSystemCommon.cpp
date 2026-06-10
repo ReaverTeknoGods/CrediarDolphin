@@ -4,6 +4,7 @@
 #include "Core/IOS/FS/FileSystem.h"
 
 #include <algorithm>
+#include <expected>
 
 #include "Common/Assert.h"
 #include "Common/FileUtil.h"
@@ -26,7 +27,7 @@ bool IsValidNonRootPath(std::string_view path)
 bool IsValidFilename(std::string_view filename)
 {
   return filename.length() <= MaxFilenameLength &&
-         !std::any_of(filename.begin(), filename.end(), [](char c) { return c == '/'; });
+         !std::ranges::any_of(filename, [](char c) { return c == '/'; });
 }
 
 SplitPathResult SplitPathAndBasename(std::string_view path)
@@ -95,13 +96,12 @@ Result<FileStatus> FileHandle::GetStatus() const
 Result<FileHandle> FileSystem::CreateAndOpenFile(Uid uid, Gid gid, const std::string& path,
                                                  Modes modes)
 {
-  Result<FileHandle> file = OpenFile(uid, gid, path, Mode::ReadWrite);
-  if (file.Succeeded())
+  if (Result<FileHandle> file = OpenFile(uid, gid, path, Mode::ReadWrite))
     return file;
 
   const ResultCode result = CreateFile(uid, gid, path, 0, modes);
   if (result != ResultCode::Success)
-    return result;
+    return std::unexpected{result};
 
   return OpenFile(uid, gid, path, Mode::ReadWrite);
 }
@@ -118,8 +118,8 @@ ResultCode FileSystem::CreateFullPath(Uid uid, Gid gid, const std::string& path,
 
     const std::string subpath = path.substr(0, position);
     const Result<Metadata> metadata = GetMetadata(uid, gid, subpath);
-    if (!metadata && metadata.Error() != ResultCode::NotFound)
-      return metadata.Error();
+    if (!metadata && metadata.error() != ResultCode::NotFound)
+      return metadata.error();
     if (metadata && metadata->is_file)
       return ResultCode::Invalid;
 
