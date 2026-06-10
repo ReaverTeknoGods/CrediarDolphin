@@ -119,7 +119,7 @@ public:
   virtual ~ISIDevice();
 
   int GetDeviceNumber() const;
-  SIDevices GetDeviceType() const; 
+  SIDevices GetDeviceType() const;
 
   // Run the SI Buffer
   // Return value:

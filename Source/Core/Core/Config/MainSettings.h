@@ -405,11 +405,6 @@ extern const Info<bool> MAIN_WIIMOTE_AUDIO_ROUTING_ENABLED;
 extern const std::array<Info<bool>, WIIMOTE_SPEAKER_COUNT> MAIN_WIIMOTE_AUDIO_OUTPUT_ENABLED;
 extern const std::array<Info<std::string>, WIIMOTE_SPEAKER_COUNT> MAIN_WIIMOTE_AUDIO_OUTPUT_DEVICE;
 
-// Main.EmulatedUSBDevices
-
-extern const Info<bool> MAIN_EMULATE_SKYLANDER_PORTAL;
-extern const Info<bool> MAIN_EMULATE_INFINITY_BASE;
-
 // GameCube path utility functions
 
 // Replaces NTSC-K with some other region, and doesn't replace non-NTSC-K regions

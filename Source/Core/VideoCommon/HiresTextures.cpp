@@ -89,8 +89,6 @@ void HiresTexture::Update()
       GetTextureDirectoriesWithGameId(File::GetUserPath(D_HIRESTEXTURES_IDX), game_id);
   constexpr auto extensions = std::to_array<std::string_view>({".png", ".dds"});
 
-  auto& system = Core::System::GetInstance();
-
   for (const auto& texture_directory : texture_directories)
   {
     // Watch this directory for any texture reloads

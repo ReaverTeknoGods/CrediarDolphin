@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "Common/Assert.h"
-#include "Common/EnumUtils.h"
 #include "Common/Logging/Log.h"
 
 #include "Core/DSP/DSPCore.h"

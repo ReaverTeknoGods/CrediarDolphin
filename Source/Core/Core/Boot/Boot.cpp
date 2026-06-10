@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -39,7 +38,6 @@
 #include "Core/HLE/HLE.h"
 #include "Core/HW/DVD/AMMediaboard.h"
 #include "Core/HW/DVD/DVDInterface.h"
-#include "Core/HW/DVD/AMMediaboard.h"
 #include "Core/HW/EXI/EXI_DeviceIPL.h"
 #include "Core/HW/Memmap.h"
 #include "Core/HW/VideoInterface.h"
@@ -402,7 +400,6 @@ bool CBoot::Load_BS2(Core::System& system, const std::string& boot_rom_filename)
   case NTSC_v1_2_001:
   case NTSC_v1_2_101:
   case MPAL_v1_1:
-  case DEV_v1_0:
     known_ipl = true;
     break;
   case PAL_v1_0:

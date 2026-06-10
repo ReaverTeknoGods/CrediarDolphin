@@ -28,16 +28,6 @@ namespace Memory
 class MemoryManager;
 }
 
-namespace Core
-{
-class CPUThreadGuard;
-class System;
-};  // namespace Core
-namespace Memory
-{
-class MemoryManager;
-};
-
 namespace PowerPC
 {
 class PowerPCManager;

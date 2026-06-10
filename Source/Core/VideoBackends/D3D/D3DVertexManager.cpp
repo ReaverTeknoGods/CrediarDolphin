@@ -304,9 +304,7 @@ void VertexManager::UploadUniforms()
 
   D3D::stateman->SetPixelConstants(
       m_pixel_constant_buffer.Get(),
-      g_ActiveConfig.bEnablePixelLighting ? m_vertex_constant_buffer.Get() : nullptr,
-      pixel_shader_manager.custom_constants.empty() ? nullptr :
-                                                      m_custom_pixel_constant_buffer.Get());
+      g_ActiveConfig.bEnablePixelLighting ? m_vertex_constant_buffer.Get() : nullptr);
   D3D::stateman->SetVertexConstants(m_vertex_constant_buffer.Get());
   D3D::stateman->SetGeometryConstants(m_geometry_constant_buffer.Get());
   D3D::stateman->SetCustomConstants(m_custom_constant_buffer.Get());

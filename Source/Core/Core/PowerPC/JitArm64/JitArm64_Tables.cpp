@@ -346,8 +346,7 @@ constexpr std::array<JitArm64::Instruction, 64> s_dyna_op_table = []() consteval
   }
 
   return table;
-}
-();
+}();
 
 constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table4 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
@@ -383,8 +382,7 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table4 = []() conste
   }
 
   return table;
-}
-();
+}();
 
 constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table19 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
@@ -397,8 +395,7 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table19 = []() const
   }
 
   return table;
-}
-();
+}();
 
 constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table31 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};
@@ -411,8 +408,7 @@ constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table31 = []() const
   }
 
   return table;
-}
-();
+}();
 
 constexpr std::array<JitArm64::Instruction, 32> s_dyna_op_table59 = []() consteval {
   std::array<JitArm64::Instruction, 32> table{};
@@ -425,8 +421,7 @@ constexpr std::array<JitArm64::Instruction, 32> s_dyna_op_table59 = []() constev
   }
 
   return table;
-}
-();
+}();
 
 constexpr std::array<JitArm64::Instruction, 1024> s_dyna_op_table63 = []() consteval {
   std::array<JitArm64::Instruction, 1024> table{};

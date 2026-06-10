@@ -16,10 +16,6 @@ namespace Core
 {
 class System;
 }
-namespace Core
-{
-class System;
-}
 
 class QCheckBox;
 class QComboBox;

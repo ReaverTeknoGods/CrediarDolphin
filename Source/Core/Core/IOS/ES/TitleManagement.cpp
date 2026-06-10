@@ -12,7 +12,6 @@
 
 #include "Common/Align.h"
 #include "Common/Crypto/SHA1.h"
-#include "Common/EnumUtils.h"
 #include "Common/Logging/Log.h"
 #include "Common/NandPaths.h"
 #include "Core/CommonTitles.h"

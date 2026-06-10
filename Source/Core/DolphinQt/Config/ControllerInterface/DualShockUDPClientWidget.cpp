@@ -100,7 +100,6 @@ void DualShockUDPClientWidget::OnServerAdded()
   DualShockUDPClientEditServerDialog add_server_dialog(this, std::nullopt);
   connect(&add_server_dialog, &DualShockUDPClientEditServerDialog::accepted, this,
           &DualShockUDPClientWidget::RefreshServerList);
-  SetQWidgetWindowDecorations(&add_server_dialog);
   add_server_dialog.exec();
 }
 

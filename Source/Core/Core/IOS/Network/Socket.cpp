@@ -633,14 +633,6 @@ void WiiSocket::Update(bool read, bool write, bool except)
                        local_name.sin_addr.s_addr & 0xFF, (local_name.sin_addr.s_addr >> 8) & 0xFF,
                        (local_name.sin_addr.s_addr >> 16) & 0xFF,
                        (local_name.sin_addr.s_addr >> 24) & 0xFF);
-
-          // Clean up
-          if (local_name.sin_addr.s_addr == INADDR_BROADCAST)
-          {
-            closesocket(fd);
-            fd = ofd;
-          }
-
           break;
         }
         case IOCTLV_SO_RECVFROM:

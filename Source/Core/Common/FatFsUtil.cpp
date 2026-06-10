@@ -28,8 +28,6 @@
 
 #include "Core/Config/MainSettings.h"
 
-#include "Core/Config/MainSettings.h"
-
 enum : u32
 {
   SECTOR_SIZE = 512,

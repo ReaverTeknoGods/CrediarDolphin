@@ -580,40 +580,6 @@ void JitArm64::lmw(UGeckoInstruction inst)
     }
   }
 
-  BitSet32 gprs_to_discard{};
-  if (!jo.memcheck)
-  {
-    gprs_to_discard = js.op->gprDiscardable;
-    if (gprs_to_discard[a])
-    {
-      if (a_is_addr_base_reg)
-        gprs_to_discard[a] = false;
-      else if (a < d)
-        gpr.DiscardRegisters(BitSet32{int(a)});
-    }
-  }
-
-  BitSet32 gprs_to_flush = ~js.op->gprInUse & BitSet32(0xFFFFFFFFU << d);
-  if (!js.op->gprInUse[a])
-  {
-    if (!a_is_addr_base_reg)
-    {
-      gprs_to_flush[a] = true;
-    }
-    else
-    {
-      gprs_to_flush[a] = false;
-
-      if (a + 1 == d && (std::countr_one((~js.op->gprInUse).m_val >> a) & 1) == 0)
-      {
-        // In this situation, we can save one store instruction by flushing GPR d together with GPR
-        // a, but we shouldn't flush GPR a until the end of the PPC instruction. Therefore, let's
-        // also wait with flushing GPR d until the end of the PPC instruction.
-        gprs_to_flush[d] = false;
-      }
-    }
-  }
-
   // TODO: This doesn't handle rollback on DSI correctly
   constexpr u32 flags = BackPatchInfo::FLAG_LOAD | BackPatchInfo::FLAG_SIZE_32;
   for (u32 i = d; i < 32; i++)
@@ -733,41 +699,6 @@ void JitArm64::stmw(UGeckoInstruction inst)
     }
   }
 
-  BitSet32 gprs_to_discard{};
-  if (!jo.memcheck)
-  {
-    gprs_to_discard = js.op->gprDiscardable;
-    if (gprs_to_discard[a])
-    {
-      if (a_is_addr_base_reg)
-        gprs_to_discard[a] = false;
-      else if (a < s)
-        gpr.DiscardRegisters(BitSet32{int(a)});
-    }
-  }
-
-  const BitSet32 dirty_gprs_to_flush_unmasked = ~js.op->gprInUse & gpr.GetDirtyGPRs();
-  BitSet32 dirty_gprs_to_flush = dirty_gprs_to_flush_unmasked & BitSet32(0xFFFFFFFFU << s);
-  if (dirty_gprs_to_flush_unmasked[a])
-  {
-    if (!a_is_addr_base_reg)
-    {
-      dirty_gprs_to_flush[a] = true;
-    }
-    else
-    {
-      dirty_gprs_to_flush[a] = false;
-
-      if (a + 1 == s && (std::countr_one((~js.op->gprInUse).m_val >> a) & 1) == 0)
-      {
-        // In this situation, we can save one store instruction by flushing GPR s together with GPR
-        // a, but we shouldn't flush GPR a until the end of the PPC instruction. Therefore, let's
-        // also wait with flushing GPR s until the end of the PPC instruction.
-        dirty_gprs_to_flush[s] = false;
-      }
-    }
-  }
-
   // TODO: This doesn't handle rollback on DSI correctly
   constexpr u32 flags = BackPatchInfo::FLAG_STORE | BackPatchInfo::FLAG_SIZE_32;
   for (u32 i = s; i < 32; i++)
@@ -826,8 +757,6 @@ void JitArm64::stmw(UGeckoInstruction inst)
 
 void JitArm64::dcbx(UGeckoInstruction inst)
 {
-  FALLBACK_IF(m_accurate_cpu_cache_enabled);
-
   INSTRUCTION_START
   JITDISABLE(bJITLoadStoreOff);
   FALLBACK_IF(m_accurate_cpu_cache_enabled);

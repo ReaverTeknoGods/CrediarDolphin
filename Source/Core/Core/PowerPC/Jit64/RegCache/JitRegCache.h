@@ -165,8 +165,6 @@ public:
 
   bool IsBound(preg_t preg) const { return m_regs[preg].IsInHostRegister(); }
 
-  bool IsBound(preg_t preg) const { return m_regs[preg].IsBound(); }
-
   RCOpArg Use(preg_t preg, RCMode mode);
   RCOpArg UseNoImm(preg_t preg, RCMode mode);
   RCOpArg BindOrImm(preg_t preg, RCMode mode);

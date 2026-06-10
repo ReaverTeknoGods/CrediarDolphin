@@ -95,8 +95,6 @@ private:
   Core::System& m_system;
   PPCSymbolDB& m_ppc_symbol_db;
 
-  Core::System& m_system;
-
   MemoryViewWidget* m_memory_view;
   QSplitter* m_splitter;
   QComboBox* m_search_address;

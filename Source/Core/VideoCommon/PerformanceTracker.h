@@ -7,7 +7,6 @@
 #include <deque>
 #include <fstream>
 #include <optional>
-#include <shared_mutex>
 
 #include "Common/CommonTypes.h"
 #include "Common/SPSCQueue.h"

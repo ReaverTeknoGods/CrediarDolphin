@@ -8,7 +8,6 @@
 
 #include "Common/Crypto/SHA1.h"
 #include "Common/Crypto/ec.h"
-#include "Common/EnumUtils.h"
 #include "Common/Logging/Log.h"
 #include "Common/ScopeGuard.h"
 #include "Common/StringUtil.h"

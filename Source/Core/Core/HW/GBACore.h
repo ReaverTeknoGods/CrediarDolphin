@@ -27,10 +27,6 @@
 class GBAHostInterface;
 class Mixer;
 class PointerWrap;
-namespace Core
-{
-class System;
-}
 
 namespace Core
 {

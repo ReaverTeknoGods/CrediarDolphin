@@ -18,7 +18,6 @@
 #endif
 
 #include "Common/CommonTypes.h"
-#include "Common/EnumUtils.h"
 #include "Common/GekkoDisassembler.h"
 #include "Common/HostDisassembler.h"
 #include "Common/IOFile.h"

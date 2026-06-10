@@ -209,36 +209,6 @@ bool SwapChain::SelectSurfaceFormat()
   {
     const VkFormat format = VKTexture::GetLinearFormat(surface_format->format);
     if (format == VK_FORMAT_R8G8B8A8_UNORM)
-      surface_format_RGBA8 = &surface_format;
-    else if (format == VK_FORMAT_B8G8R8A8_UNORM)
-      surface_format_BGRA8 = &surface_format;
-    else if (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
-             surface_format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
-      surface_format_RGB10_A2 = &surface_format;
-    else if (format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-             surface_format.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
-      surface_format_RGBA16F_scRGB = &surface_format;
-    else
-      continue;
-  }
-
-  const VkSurfaceFormatKHR* surface_format = nullptr;
-
-  // Pick the best format.
-  // "g_ActiveConfig" might not have been been updated yet.
-  if (g_Config.bHDR && surface_format_RGBA16F_scRGB)
-    surface_format = surface_format_RGBA16F_scRGB;
-  else if (surface_format_RGB10_A2)
-    surface_format = surface_format_RGB10_A2;
-  else if (surface_format_RGBA8)
-    surface_format = surface_format_RGBA8;
-  else if (surface_format_BGRA8)
-    surface_format = surface_format_BGRA8;
-
-  if (surface_format)
-  {
-    const VkFormat format = VKTexture::GetLinearFormat(surface_format->format);
-    if (format == VK_FORMAT_R8G8B8A8_UNORM)
       m_texture_format = AbstractTextureFormat::RGBA8;
     else if (format == VK_FORMAT_B8G8R8A8_UNORM)
       m_texture_format = AbstractTextureFormat::BGRA8;

@@ -13,7 +13,6 @@
 #include "Common/Assert.h"
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
-#include "Common/EnumUtils.h"
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
 
@@ -785,7 +784,7 @@ void EmulationKernel::ExecuteIPCCommand(const u32 address)
 // Happens AS SOON AS IPC gets a new pointer!
 void EmulationKernel::EnqueueIPCRequest(u32 address)
 {
-  // Based on hardware tests, IOS takes between 5µs and 10µs to acknowledge an IPC request.
+  // Based on hardware tests, IOS takes between 5┬╡s and 10┬╡s to acknowledge an IPC request.
   // Console 1: 456 TB ticks before ACK
   // Console 2: 658 TB ticks before ACK
   GetSystem().GetCoreTiming().ScheduleEvent(500_tbticks, s_event_enqueue,

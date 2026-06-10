@@ -46,18 +46,6 @@ void JitBlock::ProfileData::EndProfiling(ProfileData* data, u32 downcount_amount
   data->time_spent += Clock::now() - data->time_start;
 }
 
-void JitBlock::ProfileData::BeginProfiling(ProfileData* data)
-{
-  data->run_count += 1;
-  data->time_start = Clock::now();
-}
-
-void JitBlock::ProfileData::EndProfiling(ProfileData* data, u32 downcount_amount)
-{
-  data->cycles_spent += downcount_amount;
-  data->time_spent += Clock::now() - data->time_start;
-}
-
 JitBaseBlockCache::JitBaseBlockCache(JitBase& jit) : m_jit{jit}
 {
 }

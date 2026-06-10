@@ -127,7 +127,6 @@ private:
   void UpdateBreakpointTags();
   void TriggerActivateSearch();
   void UpdateColumns();
-  void UpdateColumns(const Core::CPUThreadGuard* guard);
   void ScrollbarActionTriggered(int action);
   void ScrollbarSliderReleased();
 

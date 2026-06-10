@@ -3,8 +3,6 @@
 
 #pragma once
 
-#include <atomic>
-#include <condition_variable>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -162,9 +160,6 @@ private:
         std::invoke(command);
         m_commands.Pop();
       }
-      T item{std::move(m_items.front())};
-      m_items.pop();
-      lg.unlock();
 
       if (m_items.Empty())
       {

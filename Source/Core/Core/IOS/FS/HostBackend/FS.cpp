@@ -127,45 +127,6 @@ static u64 FixupDirectoryEntries(File::FSTEntry* dir, bool is_root)
   dir->size -= removed_entries;
   return removed_entries;
 }
-
-// Convert the host directory entries into ones that can be exposed to the emulated system.
-static u64 FixupDirectoryEntries(File::FSTEntry* dir, bool is_root)
-{
-  u64 removed_entries = 0;
-  for (auto it = dir->children.begin(); it != dir->children.end();)
-  {
-    // Drop files in the root of the Wii NAND folder, since we store extra files there that the
-    // emulated system shouldn't know about.
-    if (is_root && !it->isDirectory)
-    {
-      ++removed_entries;
-      it = dir->children.erase(it);
-      continue;
-    }
-
-    // Decode escaped invalid file system characters so that games (such as Harry Potter and the
-    // Half-Blood Prince) can find what they expect.
-    if (it->virtualName.find("__") != std::string::npos)
-      it->virtualName = Common::UnescapeFileName(it->virtualName);
-
-    // Drop files that have too long filenames.
-    if (!IsValidFilename(it->virtualName))
-    {
-      if (it->isDirectory)
-        removed_entries += it->size;
-      ++removed_entries;
-      it = dir->children.erase(it);
-      continue;
-    }
-
-    if (dir->isDirectory)
-      removed_entries += FixupDirectoryEntries(&*it, false);
-
-    ++it;
-  }
-  dir->size -= removed_entries;
-  return removed_entries;
-}
 }  // namespace
 
 bool HostFileSystem::FstEntry::CheckPermission(Uid caller_uid, Gid caller_gid,

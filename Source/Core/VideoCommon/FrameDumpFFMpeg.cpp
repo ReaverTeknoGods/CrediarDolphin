@@ -39,7 +39,6 @@ extern "C" {
 #include "Core/HW/VideoInterface.h"
 #include "Core/System.h"
 
-#include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/OnScreenDisplay.h"
 
 struct FrameDumpContext

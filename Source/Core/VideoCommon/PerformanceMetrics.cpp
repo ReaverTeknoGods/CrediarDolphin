@@ -198,8 +198,6 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
 
   const bool stack_vertically = !g_ActiveConfig.bShowGraphs;
 
-  const bool stack_vertically = !g_ActiveConfig.bShowGraphs;
-
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.f * backbuffer_scale);
   if (g_ActiveConfig.bShowGraphs)
@@ -306,7 +304,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
     ImGui::End();
   }
 
-  if (g_ActiveConfig.bShowSpeed)
+  if (g_ActiveConfig.bShowFPS || g_ActiveConfig.bShowFTimes)
   {
     // Position in the top-right corner of the screen.
     ImGui::SetNextWindowPos(ImVec2(window_x, window_y), set_next_position_condition,
@@ -326,7 +324,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       {
         ImGui::TextColored(ImVec4(r, g, b, 1.0f), "dt:%6.2lfms",
                            DT_ms(m_fps_counter.GetDtAvg()).count());
-        ImGui::TextColored(ImVec4(r, g, b, 1.0f), " ±:%6.2lfms",
+        ImGui::TextColored(ImVec4(r, g, b, 1.0f), " ┬▒:%6.2lfms",
                            DT_ms(m_fps_counter.GetDtStd()).count());
 
         const auto offset =
@@ -377,7 +375,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       {
         ImGui::TextColored(ImVec4(r, g, b, 1.0f), "dt:%6.2lfms",
                            DT_ms(m_vps_counter.GetDtAvg()).count());
-        ImGui::TextColored(ImVec4(r, g, b, 1.0f), " ±:%6.2lfms",
+        ImGui::TextColored(ImVec4(r, g, b, 1.0f), " ┬▒:%6.2lfms",
                            DT_ms(m_vps_counter.GetDtStd()).count());
       }
     }

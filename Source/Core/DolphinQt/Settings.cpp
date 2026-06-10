@@ -707,8 +707,6 @@ void Settings::SetDebugModeEnabled(bool enabled)
   {
     Config::SetBaseOrCurrent(Config::MAIN_ENABLE_DEBUGGING, enabled);
     emit DebugModeToggled(enabled);
-    if (enabled)
-      SetCodeVisible(true);
   }
 }
 
@@ -845,20 +843,6 @@ void Settings::SetAssemblerVisible(bool enabled)
 bool Settings::IsAssemblerVisible() const
 {
   return GetQSettings().value(QStringLiteral("debugger/showassembler")).toBool();
-}
-
-void Settings::SetAssemblerVisible(bool enabled)
-{
-  if (IsAssemblerVisible() == enabled)
-    return;
-  QSettings().setValue(QStringLiteral("debugger/showassembler"), enabled);
-
-  emit AssemblerVisibilityChanged(enabled);
-}
-
-bool Settings::IsAssemblerVisible() const
-{
-  return QSettings().value(QStringLiteral("debugger/showassembler")).toBool();
 }
 
 void Settings::RefreshWidgetVisibility()
@@ -1005,16 +989,6 @@ void Settings::SetWiiSpeakMuted(bool muted)
 
   Config::SetBaseOrCurrent(Config::MAIN_WII_SPEAK_MUTED, muted);
   emit WiiSpeakMuteChanged(muted);
-}
-
-void Settings::SetIsContinuouslyFrameStepping(bool is_stepping)
-{
-  m_continuously_frame_stepping = is_stepping;
-}
-
-bool Settings::GetIsContinuouslyFrameStepping() const
-{
-  return m_continuously_frame_stepping;
 }
 
 void Settings::SetIsContinuouslyFrameStepping(bool is_stepping)

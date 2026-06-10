@@ -237,19 +237,6 @@ private:
   ControllerEmu::IRPassthrough& m_ir_group;
 };
 
-class IRPassthroughMappingIndicator : public SquareIndicator
-{
-public:
-  explicit IRPassthroughMappingIndicator(ControllerEmu::IRPassthrough& ir_group)
-      : m_ir_group(ir_group)
-  {
-  }
-
-private:
-  void Draw() override;
-
-  ControllerEmu::IRPassthrough& m_ir_group;
-};
 class CalibrationWidget : public QToolButton
 {
 public:

@@ -303,7 +303,6 @@ void SConfig::ReloadTextures(Core::System& system)
   }
 
   HiresTexture::Update();
-  WC24PatchEngine::Reload();
 }
 
 void SConfig::LoadDefaults()

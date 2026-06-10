@@ -15,7 +15,6 @@
 // clang-format on
 
 #include "Common/Align.h"
-#include "Common/EnumUtils.h"
 #include "Common/FatFsUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/ScopeGuard.h"

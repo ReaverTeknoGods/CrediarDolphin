@@ -21,10 +21,6 @@
 #include "Core/Config/AchievementSettings.h"
 #include "Core/System.h"
 
-#include "Core/AchievementManager.h"
-#include "Core/Config/AchievementSettings.h"
-#include "Core/System.h"
-
 #endif
 
 namespace Discord

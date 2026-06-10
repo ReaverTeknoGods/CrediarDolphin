@@ -1175,12 +1175,6 @@ void VKFramebuffer::TransitionForRender()
     static_cast<VKTexture*>(attachment)
         ->TransitionToLayout(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
   }
-  for (auto* attachment : m_additional_color_attachments)
-  {
-    static_cast<VKTexture*>(attachment)
-        ->TransitionToLayout(g_command_buffer_mgr->GetCurrentCommandBuffer(),
-                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-  }
 
   if (m_depth_attachment)
   {

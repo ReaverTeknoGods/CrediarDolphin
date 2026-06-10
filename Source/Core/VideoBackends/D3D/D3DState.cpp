@@ -70,14 +70,12 @@ void StateManager::Apply()
   if (dirtyConstants)
   {
     if (m_current.pixelConstants[0] != m_pending.pixelConstants[0] ||
-        m_current.pixelConstants[1] != m_pending.pixelConstants[1] ||
-        m_current.pixelConstants[2] != m_pending.pixelConstants[2])
+        m_current.pixelConstants[1] != m_pending.pixelConstants[1])
     {
       D3D::context->PSSetConstantBuffers(0, 1, &m_pending.pixelConstants[0]);
       D3D::context->PSSetConstantBuffers(1, 1, &m_pending.pixelConstants[1]);
       m_current.pixelConstants[0] = m_pending.pixelConstants[0];
       m_current.pixelConstants[1] = m_pending.pixelConstants[1];
-      m_current.pixelConstants[2] = m_pending.pixelConstants[2];
     }
 
     if (m_current.vertexConstants != m_pending.vertexConstants)

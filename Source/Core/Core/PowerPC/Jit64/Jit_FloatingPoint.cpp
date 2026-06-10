@@ -426,10 +426,6 @@ void Jit64::fmaddXX(UGeckoInstruction inst)
     scratch_registers[XMM2 + 16] = true;
   }
 
-  X64Reg scratch_xmm = XMM0;
-  X64Reg result_xmm = XMM1;
-  X64Reg Rc_duplicated = XMM2;
-
   RCOpArg Ra;
   RCOpArg Rb;
   RCOpArg Rc;

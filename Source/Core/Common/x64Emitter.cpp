@@ -420,7 +420,7 @@ void XEmitter::JMP(const u8* addr, bool force_near_padding)
   {
     distance = (s64)(fn - ((u64)code + NEAR_JMP_LEN));
     ASSERT_MSG(DYNA_REC, distance >= -0x80000000LL && distance < 0x80000000LL,
-               "Jump::Near target too far away ({}), needs indirect register", distance);
+               "Jump target too far away ({}), needs indirect register", distance);
     Write8(0xE9);
     Write32((u32)(s32)distance);
   }

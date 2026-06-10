@@ -208,10 +208,6 @@ int main(const int argc, char* argv[])
                 ,
                 "macos"
 #endif
-#ifdef __APPLE__
-            ,
-            "macos"
-#endif
       });
 
   optparse::Values& options = CommandLineParse::ParseArguments(parser.get(), argc, argv);

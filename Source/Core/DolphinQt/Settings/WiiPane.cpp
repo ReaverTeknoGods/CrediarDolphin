@@ -70,36 +70,6 @@ constexpr std::array sd_size_combo_entries{
 };
 }  // namespace
 
-namespace
-{
-struct SDSizeComboEntry
-{
-  u64 size;
-  const char* name;
-};
-static constexpr u64 MebibytesToBytes(u64 mebibytes)
-{
-  return mebibytes * 1024u * 1024u;
-}
-static constexpr u64 GibibytesToBytes(u64 gibibytes)
-{
-  return MebibytesToBytes(gibibytes * 1024u);
-}
-constexpr std::array sd_size_combo_entries{
-    SDSizeComboEntry{0, _trans("Auto")},
-    SDSizeComboEntry{MebibytesToBytes(64), _trans("64 MiB")},
-    SDSizeComboEntry{MebibytesToBytes(128), _trans("128 MiB")},
-    SDSizeComboEntry{MebibytesToBytes(256), _trans("256 MiB")},
-    SDSizeComboEntry{MebibytesToBytes(512), _trans("512 MiB")},
-    SDSizeComboEntry{GibibytesToBytes(1), _trans("1 GiB")},
-    SDSizeComboEntry{GibibytesToBytes(2), _trans("2 GiB")},
-    SDSizeComboEntry{GibibytesToBytes(4), _trans("4 GiB (SDHC)")},
-    SDSizeComboEntry{GibibytesToBytes(8), _trans("8 GiB (SDHC)")},
-    SDSizeComboEntry{GibibytesToBytes(16), _trans("16 GiB (SDHC)")},
-    SDSizeComboEntry{GibibytesToBytes(32), _trans("32 GiB (SDHC)")},
-};
-}  // namespace
-
 WiiPane::WiiPane(QWidget* parent) : QWidget(parent)
 {
   CreateLayout();

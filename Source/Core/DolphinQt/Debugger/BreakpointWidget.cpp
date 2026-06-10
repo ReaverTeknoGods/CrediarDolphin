@@ -710,41 +710,6 @@ void BreakpointWidget::EditBreakpoint(u32 address, int edit, std::optional<QStri
   emit Host::GetInstance()->PPCBreakpointsChanged();
 }
 
-void BreakpointWidget::EditBreakpoint(u32 address, int edit, std::optional<QString> string)
-{
-  TBreakPoint bp;
-  const TBreakPoint* old_bp = m_system.GetPowerPC().GetBreakPoints().GetRegularBreakpoint(address);
-  bp.is_enabled = edit == ENABLED_COLUMN ? !old_bp->is_enabled : old_bp->is_enabled;
-  bp.log_on_hit = edit == LOG_COLUMN ? !old_bp->log_on_hit : old_bp->log_on_hit;
-  bp.break_on_hit = edit == BREAK_COLUMN ? !old_bp->break_on_hit : old_bp->break_on_hit;
-
-  if (edit == ADDRESS_COLUMN && string.has_value())
-  {
-    bool ok;
-    const u32 new_address = string.value().toUInt(&ok, 16);
-    if (!ok)
-      return;
-
-    bp.address = new_address;
-  }
-  else
-  {
-    bp.address = address;
-  }
-
-  if (edit == CONDITION_COLUMN && string.has_value())
-    bp.condition = Expression::TryParse(string.value().toUtf8().constData());
-  else if (old_bp->condition.has_value() && edit != CONDITION_COLUMN)
-    bp.condition = Expression::TryParse(old_bp->condition.value().GetText());
-
-  // Unlike MBPs it Add() for TBreakpoint doesn't check to see if it already exists.
-  m_system.GetPowerPC().GetBreakPoints().Remove(address);
-  m_system.GetPowerPC().GetBreakPoints().Add(std::move(bp));
-
-  emit BreakpointsChanged();
-  Update();
-}
-
 void BreakpointWidget::AddAddressMBP(u32 addr, bool on_read, bool on_write, bool do_log,
                                      bool do_break, const QString& condition)
 {

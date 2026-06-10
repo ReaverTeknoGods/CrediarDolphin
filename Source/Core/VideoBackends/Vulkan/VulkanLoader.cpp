@@ -18,8 +18,6 @@
 #include "VideoCommon/VideoConfig.h"
 #endif
 
-#include "VideoCommon/VideoConfig.h"
-
 #define VULKAN_MODULE_ENTRY_POINT(name, required) PFN_##name name;
 #define VULKAN_INSTANCE_ENTRY_POINT(name, required) PFN_##name name;
 #define VULKAN_DEVICE_ENTRY_POINT(name, required) PFN_##name name;

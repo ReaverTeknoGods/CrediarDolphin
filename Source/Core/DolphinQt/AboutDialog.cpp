@@ -26,16 +26,6 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent)
         tr("%1 commit(s) ahead of %2").arg(commits_ahead).arg(QStringLiteral("master")));
   }
 
-  QString branch_str = QString::fromStdString(Common::GetScmBranchStr());
-  const int commits_ahead = Common::GetScmCommitsAheadMaster();
-  if (commits_ahead > 0)
-  {
-    branch_str = tr("%1 (%2)").arg(
-        branch_str,
-        // i18n: A positive number of version control commits made compared to some named branch
-        tr("%1 commit(s) ahead of %2").arg(commits_ahead).arg(QStringLiteral("master")));
-  }
-
   const QString text =
       QStringLiteral(R"(
 <p style='font-size:38pt; font-weight:400;'>Dolphin</p>

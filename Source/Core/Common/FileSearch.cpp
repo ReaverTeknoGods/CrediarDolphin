@@ -19,8 +19,6 @@
 
 namespace fs = std::filesystem;
 
-namespace fs = std::filesystem;
-
 namespace Common
 {
 std::vector<std::string> DoFileSearch(std::span<const std::string_view> directories,

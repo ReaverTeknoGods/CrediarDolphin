@@ -23,22 +23,10 @@ static std::string HashToHexString(const std::vector<u8>& hash)
   ss << std::hex;
   for (int i = 0; i < static_cast<int>(hash.size()); ++i)
   {
-    PrintFullReport(result);
+    ss << std::setw(2) << std::setfill('0') << static_cast<int>(hash[i]);
   }
-  else
-  {
-    if (hashes_to_calculate.crc32 && !result.hashes.crc32.empty())
-      fmt::print(std::cout, "{}\n", HashToHexString(result.hashes.crc32));
-    else if (hashes_to_calculate.md5 && !result.hashes.md5.empty())
-      fmt::print(std::cout, "{}\n", HashToHexString(result.hashes.md5));
-    else if (hashes_to_calculate.sha1 && !result.hashes.sha1.empty())
-      fmt::print(std::cout, "{}\n", HashToHexString(result.hashes.sha1));
-    else
-    {
-      fmt::print(std::cerr, "Error: No hash computed\n");
-      return EXIT_FAILURE;
-    }
-  }
+  return ss.str();
+}
 
 static void PrintFullReport(const DiscIO::VolumeVerifier::Result& result)
 {

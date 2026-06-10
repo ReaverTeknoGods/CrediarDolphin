@@ -55,9 +55,6 @@ private:
   FifoPlayer& m_fifo_player;
   FifoRecorder& m_fifo_recorder;
 
-  FifoPlayer& m_fifo_player;
-  FifoRecorder& m_fifo_recorder;
-
   QLabel* m_info_label;
   QPushButton* m_load;
   QPushButton* m_save;

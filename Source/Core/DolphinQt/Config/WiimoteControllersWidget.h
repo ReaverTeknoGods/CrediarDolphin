@@ -34,8 +34,6 @@ public:
   explicit WiimoteControllersWidget(QWidget* parent);
   ~WiimoteControllersWidget() override;
 
-  void UpdateBluetoothAvailableStatus();
-
 private:
   void SaveSettings();
   void OnBluetoothPassthroughDeviceChanged(int index);

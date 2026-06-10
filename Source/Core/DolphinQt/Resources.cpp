@@ -8,7 +8,6 @@
 #include <QImageReader>
 #include <QPixmap>
 
-#include "Common/Assert.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 

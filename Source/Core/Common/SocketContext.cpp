@@ -7,9 +7,6 @@
 #include "Common/Network.h"
 #endif
 
-#include "Common/Logging/Log.h"
-#include "Common/Network.h"
-
 namespace Common
 {
 #ifdef _WIN32

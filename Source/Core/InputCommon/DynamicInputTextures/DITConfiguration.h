@@ -16,11 +16,6 @@ namespace Common
 class IniFile;
 }
 
-namespace Common
-{
-class IniFile;
-}
-
 namespace InputCommon::DynamicInputTextures
 {
 // Output folder name to image name to image data
