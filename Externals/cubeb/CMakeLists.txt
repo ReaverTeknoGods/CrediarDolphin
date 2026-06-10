@@ -115,6 +115,24 @@ install(
   DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}"
 )
 
+# Bundle the speex resampler from the subprojects directory
+if(NOT TARGET speex)
+  add_library(speex OBJECT cubeb/subprojects/speex/resample.c)
+  set_target_properties(speex PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
+  target_include_directories(speex INTERFACE cubeb/subprojects)
+  target_compile_definitions(speex PUBLIC
+    OUTSIDE_SPEEX
+    FLOATING_POINT
+    RANDOM_PREFIX=speex
+    EXPORT=
+  )
+  if(MSVC)
+    target_compile_options(speex PRIVATE /W0)
+  else()
+    target_compile_options(speex PRIVATE -w)
+  endif()
+endif()
+
 # $<BUILD_INTERFACE:> required because of https://gitlab.kitware.com/cmake/cmake/-/issues/15415
 target_link_libraries(cubeb PRIVATE $<BUILD_INTERFACE:speex>)
 
