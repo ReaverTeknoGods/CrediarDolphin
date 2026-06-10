@@ -20,29 +20,6 @@
 #else
 #define NORMAL_USER_DIR "dolphin-emu"
 #endif
-#else  // ifndef STEAM
-#ifdef _WIN32
-#define NORMAL_USER_DIR "Dolphin Emulator (Steam)"
-#elif defined(__APPLE__)
-#define NORMAL_USER_DIR "Library/Application Support/Dolphin (Steam)"
-#else
-#define NORMAL_USER_DIR "dolphin-emu-steam"
-#endif
-#endif
-
-// The portable user directory
-#ifdef _WIN32
-#define PORTABLE_USER_DIR "User"
-#elif defined(__APPLE__)
-#define PORTABLE_USER_DIR "User"
-#define EMBEDDED_USER_DIR "Contents/Resources/User"
-#else
-#define PORTABLE_USER_DIR "user"
-#define EMBEDDED_USER_DIR PORTABLE_USER_DIR
-#endif
-
-// Flag file to prevent media scanning from indexing a directory
-#define NOMEDIA_FILE ".nomedia"
 
 // The portable user directory
 #ifdef _WIN32
@@ -160,7 +137,6 @@
 #define DSP_COEF "dsp_coef.bin"
 
 #define GC_IPL "IPL.bin"
-#define GC_TRI_IPL "IPL_TRI.bin"
 #define GC_SRAM "SRAM.raw"
 #define GC_MEMCARDA "MemoryCardA"
 #define GC_MEMCARDB "MemoryCardB"
@@ -175,8 +151,6 @@
 #define WII_BTDINF_BACKUP "btdinf.bak"
 
 #define WII_SETTING "setting.txt"
-
-#define WII_RVA "RVA.txt"
 
 #define GECKO_CODE_HANDLER "codehandler.bin"
 
