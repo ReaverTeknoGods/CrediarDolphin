@@ -24,9 +24,6 @@
 #include "Common/IOFile.h"
 #include "Common/ScopeGuard.h"
 #include "Common/Swap.h"
-#include "Core/Config/MainSettings.h"
-#include "Core/HW/EXI/EXI.h"
-#include "Core/HW/EXI/EXI_Device.h"
 #include "Core/IOS/Device.h"
 #include "Core/IOS/ES/Formats.h"
 
@@ -210,14 +207,6 @@ static size_t GetSizeForType(IOSC::ObjectType type, IOSC::ObjectSubType subtype)
 
 IOSC::IOSC(ConsoleType console_type) : m_console_type(console_type)
 {
-  // Check for RVA to then use debug keys
-  const ExpansionInterface::EXIDeviceType Type = Config::Get(Config::MAIN_SLOT_A);
-
-  if ((Type == ExpansionInterface::EXIDeviceType::RVA))
-  {
-    m_console_type = ConsoleType::RVA;
-  }
-
   LoadDefaultEntries();
   LoadEntries();
 }
@@ -415,7 +404,7 @@ ReturnCode IOSC::VerifyPublicKeySign(const std::array<u8, 20>& sha1, Handle sign
 
     int ret = mbedtls_rsa_pkcs1_verify(&rsa, nullptr, nullptr, MBEDTLS_RSA_PUBLIC, MBEDTLS_MD_SHA1,
                                        0, sha1.data(), signature.data());
-    if (ret != 0 && (m_console_type == ConsoleType::RVT || m_console_type == ConsoleType::RVA))
+    if (ret != 0 && m_console_type == ConsoleType::RVT)
     {
       // Some dev signatures do not have proper PKCS#1 padding. Just powmod and check it ends with
       // digest.
@@ -601,7 +590,6 @@ void IOSC::LoadDefaultEntries()
     m_ca_id = 1;
     break;
   case ConsoleType::RVT:
-  case ConsoleType::RVA:
     m_key_entries[HANDLE_COMMON_KEY] = {TYPE_SECRET_KEY,
                                         ObjectSubType::AES128,
                                         {{0xa1, 0x60, 0x4a, 0x6a, 0x71, 0x23, 0xb5, 0x29, 0xae,

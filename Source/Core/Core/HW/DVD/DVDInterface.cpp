@@ -420,8 +420,6 @@ void DVDInterface::SetDisc(std::unique_ptr<DiscIO::VolumeDisc> disc,
     m_auto_disc_change_index = 0;
   }
 
-  AchievementManager::GetInstance().LoadGame("", disc.get());
-
   // Assume that inserting a disc requires having an empty disc before
   if (had_disc != has_disc)
     ExpansionInterface::g_rtc_flags[ExpansionInterface::RTCFlag::DiscChanged] = true;
@@ -776,17 +774,6 @@ bool DVDInterface::ExecuteReadCommand(u64 dvd_offset, u32 output_address, u32 dv
 
   ScheduleReads(dvd_offset, dvd_length, partition, output_address, reply_type);
   return true;
-}
-
-static inline void PrintMBBuffer(u32 Address, u32 Length)
-{
-  auto& memory = Core::System::GetInstance().GetMemory();
-  for (u32 i = 0; i < Length; i += 0x10)
-  {
-    NOTICE_LOG_FMT(DVDINTERFACE, "GC-AM: {:08x} {:08x} {:08x} {:08x} ",
-                   memory.Read_U32(Address + i), memory.Read_U32(Address + i + 4),
-                   memory.Read_U32(Address + i + 8), memory.Read_U32(Address + i + 12));
-  }
 }
 
 // When the command has finished executing, callback_event_type
@@ -1207,30 +1194,19 @@ void DVDInterface::ExecuteCommand(ReplyType reply_type)
     interrupt_type = DIInterruptType::DEINT;
     break;
 
-  // Unlock Commands. 1: "MATSHITA" 2: "DVD-GAME" (GameCube)
-  // Unlock Commands. 1: "matshita" 2: "dvd-game" (Wii)
+  // Unlock Commands. 1: "MATSHITA" 2: "DVD-GAME"
   // Just for fun
-  // Can only be used through direct access.
+  // Can only be used through direct access.  The unlock command doesn't seem to work on the Wii.
   case DICommand::DebugUnlock:
   {
     if (m_DICMDBUF[0] == 0xFF014D41 && m_DICMDBUF[1] == 0x54534849 && m_DICMDBUF[2] == 0x54410200)
     {
-      INFO_LOG_FMT(DVDINTERFACE, "Unlock test 1 passed (GameCube)");
+      INFO_LOG_FMT(DVDINTERFACE, "Unlock test 1 passed");
     }
     else if (m_DICMDBUF[0] == 0xFF004456 && m_DICMDBUF[1] == 0x442D4741 &&
              m_DICMDBUF[2] == 0x4D450300)
     {
-      INFO_LOG_FMT(DVDINTERFACE, "Unlock test 2 passed (GameCube)");
-    }
-    else if (m_DICMDBUF[0] == 0xFF016D61 && m_DICMDBUF[1] == 0x74736869 &&
-             m_DICMDBUF[2] == 0x74610200)
-    {
-      INFO_LOG_FMT(DVDINTERFACE, "Unlock test 1 passed (Wii)");
-    }
-    else if (m_DICMDBUF[0] == 0xFF006476 && m_DICMDBUF[1] == 0x642D6761 &&
-             m_DICMDBUF[2] == 0x6D650300)
-    {
-      INFO_LOG_FMT(DVDINTERFACE, "Unlock test 2 passed (Wii)");
+      INFO_LOG_FMT(DVDINTERFACE, "Unlock test 2 passed");
     }
     else
     {

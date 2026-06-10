@@ -56,7 +56,6 @@
 #include "Core/HW/GBAPad.h"
 #include "Core/HW/GCKeyboard.h"
 #include "Core/HW/GCPad.h"
-#include "Core/HW/Memmap.h"
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/Wiimote.h"
@@ -113,7 +112,6 @@
 #include "DolphinQt/QtUtils/ParallelProgressDialog.h"
 #include "DolphinQt/QtUtils/QueueOnObject.h"
 #include "DolphinQt/QtUtils/RunOnObject.h"
-#include "DolphinQt/QtUtils/SetWindowDecorations.h"
 #include "DolphinQt/QtUtils/WindowActivationEventFilter.h"
 #include "DolphinQt/RenderWidget.h"
 #include "DolphinQt/ResourcePackManager.h"
@@ -255,13 +253,6 @@ MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boo
 #endif
 
 #ifdef USE_RETRO_ACHIEVEMENTS
-  connect(m_game_list, &GameList::OpenAchievementSettings, this,
-          &MainWindow::ShowAchievementSettings);
-#endif  // USE_RETRO_ACHIEVEMENTS
-
-#ifdef USE_RETRO_ACHIEVEMENTS
-  connect(m_cheats_manager, &CheatsManager::OpenAchievementSettings, this,
-          &MainWindow::ShowAchievementSettings);
   connect(m_game_list, &GameList::OpenAchievementSettings, this,
           &MainWindow::ShowAchievementSettings);
 #endif  // USE_RETRO_ACHIEVEMENTS
@@ -1212,75 +1203,6 @@ void MainWindow::StartGame(std::unique_ptr<BootParameters>&& parameters)
     }
   }
 
-  if (parameters && std::holds_alternative<BootParameters::NANDTitle>(parameters->parameters))
-  {
-    // Don't allow booting with an invalid configuration
-    if (std::get<BootParameters::NANDTitle>(parameters->parameters).id == Titles::SYSTEM_MENU)
-    {
-      ExpansionInterface::EXIDeviceType Type = Config::Get(Config::MAIN_SERIAL_PORT_1);
-      if (Type != ExpansionInterface::EXIDeviceType::None)
-      {
-        ModalMessageBox::critical(
-            this, tr("Error"), tr("You can't use the SP1 in Wii mode."), QMessageBox::Ok);
-        HideRenderWidget();
-        return;
-      }
-
-      // Check configuration matches for RVA
-
-      ExpansionInterface::EXIDeviceType device_slot_a = Config::Get(Config::MAIN_SLOT_A);
-      ExpansionInterface::EXIDeviceType device_slot_b = Config::Get(Config::MAIN_SLOT_B);
-      u32 main_mem1_size = Config::Get(Config::MAIN_MEM1_SIZE);
-      u32 main_mem2_size = Config::Get(Config::MAIN_MEM2_SIZE);
-
-      if (!Config::Get(Config::MAIN_RAM_OVERRIDE_ENABLE))
-      {
-        ModalMessageBox::critical(this, tr("Error"), tr("Please enable Emulated Memory Size Override."),
-                                  QMessageBox::Ok);
-        HideRenderWidget();
-        return;
-      }
-
-      if (device_slot_a == ExpansionInterface::EXIDeviceType::RVA ||
-          device_slot_b == ExpansionInterface::EXIDeviceType::RVA)
-      {
-        if (main_mem1_size != Memory::MEM1_SIZE_GDEV)
-        {
-          ModalMessageBox::critical(this, tr("Error"), tr("Please set the MEM1 size to 64MB."),
-                                    QMessageBox::Ok);
-          HideRenderWidget();
-          return;
-        }
-
-        if (main_mem2_size != Memory::MEM2_SIZE_NDEV)
-        {
-          ModalMessageBox::critical(this, tr("Error"), tr("Please set the MEM2 size to 128MB."),
-                                    QMessageBox::Ok);
-          HideRenderWidget();
-          return;
-        }
-
-        if (device_slot_a != ExpansionInterface::EXIDeviceType::RVA)
-        {
-          ModalMessageBox::critical(this, tr("Error"),
-                                    tr("Please set memcard slot A\nto: Wii Arcadeboard"),
-                                    QMessageBox::Ok);
-          HideRenderWidget();
-          return;
-        }
-
-        if (device_slot_b != ExpansionInterface::EXIDeviceType::RVA)
-        {
-          ModalMessageBox::critical(this, tr("Error"),
-                                    tr("Please set memcard slot B\nto: Wii Arcadeboard"),
-                                    QMessageBox::Ok);
-          HideRenderWidget();
-          return;
-        }
-      }
-    }
-  }
-
   // If we're running, only start a new game once we've stopped the last.
   if (!Core::IsUninitialized(m_system))
   {
@@ -1436,7 +1358,6 @@ void MainWindow::ShowFreeLookWindow()
 #endif  // USE_RETRO_ACHIEVEMENTS
   }
 
-  SetQWidgetWindowDecorations(m_freelook_window);
   m_freelook_window->show();
   m_freelook_window->raise();
   m_freelook_window->activateWindow();
@@ -1459,7 +1380,6 @@ void MainWindow::ShowSettingsWindow()
     InstallHotkeyFilter(m_settings_window);
   }
 
-  SetQWidgetWindowDecorations(m_settings_window);
   m_settings_window->show();
   m_settings_window->raise();
   m_settings_window->activateWindow();
@@ -1486,7 +1406,6 @@ void MainWindow::ShowOSDWindow()
 void MainWindow::ShowAboutDialog()
 {
   AboutDialog about{this};
-  SetQWidgetWindowDecorations(&about);
   about.exec();
 }
 
@@ -1498,7 +1417,6 @@ void MainWindow::ShowHotkeyDialog()
     InstallHotkeyFilter(m_hotkey_window);
   }
 
-  SetQWidgetWindowDecorations(m_hotkey_window);
   m_hotkey_window->show();
   m_hotkey_window->raise();
   m_hotkey_window->activateWindow();
@@ -1512,7 +1430,6 @@ void MainWindow::ShowGraphicsWindow()
 
 void MainWindow::ShowNetPlaySetupDialog()
 {
-  SetQWidgetWindowDecorations(m_netplay_setup_dialog);
   m_netplay_setup_dialog->show();
   m_netplay_setup_dialog->raise();
   m_netplay_setup_dialog->activateWindow();
@@ -1523,7 +1440,6 @@ void MainWindow::ShowNetPlayBrowser()
   auto* browser = new NetPlayBrowser(this);
   browser->setAttribute(Qt::WA_DeleteOnClose, true);
   connect(browser, &NetPlayBrowser::Join, this, &MainWindow::NetPlayJoin);
-  SetQWidgetWindowDecorations(browser);
   browser->exec();
 }
 
@@ -1536,7 +1452,6 @@ void MainWindow::ShowFIFOPlayer()
             [this](const QString& path) { StartGame(path, ScanForSecondDisc::No); });
   }
 
-  SetQWidgetWindowDecorations(m_fifo_window);
   m_fifo_window->show();
   m_fifo_window->raise();
   m_fifo_window->activateWindow();
@@ -1941,36 +1856,6 @@ QSize MainWindow::sizeHint() const
   return QSize(800, 600);
 }
 
-#ifdef _WIN32
-bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
-{
-  auto* msg = reinterpret_cast<MSG*>(message);
-  if (msg && msg->message == WM_SETTINGCHANGE && msg->lParam != NULL &&
-      std::wstring_view(L"ImmersiveColorSet")
-              .compare(reinterpret_cast<const wchar_t*>(msg->lParam)) == 0)
-  {
-    // Windows light/dark theme has changed. Update our flag and refresh the theme.
-    auto& settings = Settings::Instance();
-    const bool was_dark_before = settings.IsSystemDark();
-    settings.UpdateSystemDark();
-    if (settings.IsSystemDark() != was_dark_before)
-    {
-      settings.ApplyStyle();
-
-      // force the colors in the Skylander window to update
-      if (m_skylander_window)
-        m_skylander_window->RefreshList();
-    }
-
-    // TODO: When switching from light to dark, the window decorations remain light. Qt seems very
-    // convinced that it needs to change these in response to this message, so even if we set them
-    // to dark here, Qt sets them back to light afterwards.
-  }
-
-  return false;
-}
-#endif
-
 void MainWindow::OnBootGameCubeIPL(DiscIO::Region region)
 {
   StartGame(std::make_unique<BootParameters>(BootParameters::IPL{region}));
@@ -2031,7 +1916,6 @@ void MainWindow::OnImportNANDBackup()
     dialog.Reset();
   });
 
-  SetQWidgetWindowDecorations(dialog.GetRaw());
   dialog.GetRaw()->exec();
 
   result.wait();
@@ -2153,7 +2037,6 @@ void MainWindow::ShowTASInput()
     const auto si_device = Config::Get(Config::GetInfoForSIDevice(i));
     if (si_device == SerialInterface::SIDEVICE_GC_GBA_EMULATED)
     {
-      SetQWidgetWindowDecorations(m_gba_tas_input_windows[i]);
       m_gba_tas_input_windows[i]->show();
       m_gba_tas_input_windows[i]->raise();
       m_gba_tas_input_windows[i]->activateWindow();
@@ -2161,20 +2044,17 @@ void MainWindow::ShowTASInput()
     else if (si_device != SerialInterface::SIDEVICE_NONE &&
              si_device != SerialInterface::SIDEVICE_GC_GBA)
     {
-      SetQWidgetWindowDecorations(m_gc_tas_input_windows[i]);
       m_gc_tas_input_windows[i]->show();
       m_gc_tas_input_windows[i]->raise();
       m_gc_tas_input_windows[i]->activateWindow();
     }
   }
 
-  auto& system = Core::System::GetInstance();
   for (int i = 0; i < num_wii_controllers; i++)
   {
     if (Config::Get(Config::GetInfoForWiimoteSource(i)) == WiimoteSource::Emulated &&
         (!Core::IsRunning(m_system) || m_system.IsWii()))
     {
-      SetQWidgetWindowDecorations(m_wii_tas_input_windows[i]);
       m_wii_tas_input_windows[i]->show();
       m_wii_tas_input_windows[i]->raise();
       m_wii_tas_input_windows[i]->activateWindow();
@@ -2229,7 +2109,6 @@ void MainWindow::ShowMemcardManager()
 {
   GCMemcardManager manager(this);
 
-  SetQWidgetWindowDecorations(&manager);
   manager.exec();
 }
 
@@ -2237,7 +2116,6 @@ void MainWindow::ShowResourcePackManager()
 {
   ResourcePackManager manager(this);
 
-  SetQWidgetWindowDecorations(&manager);
   manager.exec();
 }
 
