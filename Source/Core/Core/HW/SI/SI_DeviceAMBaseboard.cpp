@@ -61,6 +61,7 @@ static void* g_jvs_view_ptr = nullptr;
 
 namespace SerialInterface
 {
+using namespace AMMediaboard;
 
 JVSIOMessage::JVSIOMessage()
 {
