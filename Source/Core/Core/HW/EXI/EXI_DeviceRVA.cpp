@@ -1379,7 +1379,7 @@ CEXIRVA::CEXIRVA(Core::System& system) : IEXIDevice(system), m_JVS(), m_SI0(), m
 
   // RVA has an extra dedicated SRAM which can be accessed through the EXI interface.
 
-  std::string SRAM_filename(File::GetUserPath(D_RVAUSER_IDX) + "SRAM_");
+  std::string SRAM_filename(File::GetUserPath(D_TRIUSER_IDX) + "Arcade/SRAM_");
 
   switch (g_game_type)
   {
@@ -1401,9 +1401,9 @@ CEXIRVA::CEXIRVA(Core::System& system) : IEXIDevice(system), m_JVS(), m_SI0(), m
     break;
   }
 
-  if (File::Exists(File::GetUserPath(D_RVAUSER_IDX)) == false)
+  if (File::Exists(File::GetUserPath(D_TRIUSER_IDX) + "Arcade") == false)
   {
-    File::CreateFullPath(File::GetUserPath(D_RVAUSER_IDX));
+    File::CreateFullPath(File::GetUserPath(D_TRIUSER_IDX) + "Arcade/");
   }
 
   if (File::IsFile(SRAM_filename))
@@ -1672,7 +1672,7 @@ void CEXIRVA::DMAWrite(u32 address, u32 size)
   {
     m_SRAM->Seek(m_SRAM_offset, File::SeekOrigin::Begin);
 
-    m_SRAM->WriteBytes(memory.GetPointer(address), size);
+    m_SRAM->WriteBytes(memory.GetPointerForRange(address, size), size);
 
     m_SRAM->Flush();
   }
@@ -1692,7 +1692,7 @@ void CEXIRVA::DMARead(u32 address, u32 size)
 
     m_SRAM->Flush();
 
-    m_SRAM->ReadBytes(memory.GetPointer(address), size);
+    m_SRAM->ReadBytes(memory.GetPointerForRange(address, size), size);
   }
 }
 

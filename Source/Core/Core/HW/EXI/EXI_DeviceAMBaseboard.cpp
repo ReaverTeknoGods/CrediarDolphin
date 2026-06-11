@@ -42,9 +42,9 @@
 #include "Core/WiiRoot.h"
 #include "DiscIO/Enums.h"
 
-bool g_interrupt_set = false;
-u32 g_irq_timer = 0;
-u32 g_irq_status = 0;
+static bool g_interrupt_set = false;
+static u32 g_irq_timer = 0;
+static u32 g_irq_status = 0;
 
 static u16 CheckSum(u8* Data, u32 Length)
 {
@@ -60,17 +60,8 @@ static u16 CheckSum(u8* Data, u32 Length)
 
 namespace ExpansionInterface
 {
+using namespace AMMediaboard;
 
-void GenerateInterrupt(int flag)
-{
-  auto& system = Core::System::GetInstance();
-
-  g_interrupt_set = true;
-  g_irq_timer = 0;
-  g_irq_status = flag;
-
-  system.GetExpansionInterface().UpdateInterrupts();
-}
 
 CEXIAMBaseboard::CEXIAMBaseboard(Core::System& system) : IEXIDevice(system), m_position(0)
 {
@@ -166,7 +157,7 @@ void CEXIAMBaseboard::DMAWrite(u32 addr, u32 size)
 
   m_backup->Seek(m_backoffset, File::SeekOrigin::Begin);
 
-  m_backup->WriteBytes(memory.GetPointer(addr), size);
+  m_backup->WriteBytes(memory.GetPointerForRange(addr, size), size);
 
   m_backup->Flush();
 }
@@ -182,7 +173,7 @@ void CEXIAMBaseboard::DMARead(u32 addr, u32 size)
 
   m_backup->Flush();
 
-  m_backup->ReadBytes(memory.GetPointer(addr), size);
+  m_backup->ReadBytes(memory.GetPointerForRange(addr, size), size);
 }
 
 void CEXIAMBaseboard::TransferByte(u8& _byte)
