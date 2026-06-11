@@ -377,6 +377,20 @@ bool CBoot::SetupWiiMemory(Core::System& system, IOS::HLE::IOSC::ConsoleType con
   auto entryPos = region_settings.find(SConfig::GetInstance().m_region);
   RegionSetting region_setting = entryPos->second;
 
+  // Check for special file that enables Arcade Mode
+  {
+    const std::string rva_file_path(Common::GetTitleDataPath(Titles::SYSTEM_MENU) + "/" WII_RVA);
+    const auto rfs = system.GetIOS()->GetFS();
+    const auto rfile = rfs->OpenFile(IOS::SYSMENU_UID, IOS::SYSMENU_GID, rva_file_path,
+                                     IOS::HLE::FS::Mode::Read);
+    if (rfile)
+    {
+      console_type = IOS::HLE::IOSC::ConsoleType::RVA;
+      region_setting = {"USA", "NTSC", "US", "YYY"};
+      INFO_LOG_FMT(BOOT, "Console set to Arcade mode.");
+    }
+  }
+
   std::string serno;
   std::string model = "RVL-001(" + region_setting.area + ")";
   CreateSystemMenuTitleDirs();
@@ -475,7 +489,9 @@ bool CBoot::SetupWiiMemory(Core::System& system, IOS::HLE::IOSC::ConsoleType con
   memory.Write_U32(0x0D15EA5E, 0x00000020);               // Another magic word
   memory.Write_U32(0x00000001, 0x00000024);               // Unknown
   memory.Write_U32(memory.GetRamSizeReal(), 0x00000028);  // MEM1 size 24MB
-  const Core::ConsoleType board_model = console_type == IOS::HLE::IOSC::ConsoleType::RVT ?
+  const Core::ConsoleType board_model = console_type == IOS::HLE::IOSC::ConsoleType::RVA ?
+                                            Core::ConsoleType::RVA1 :
+                                        console_type == IOS::HLE::IOSC::ConsoleType::RVT ?
                                             Core::ConsoleType::NDEV2_1 :
                                             Core::ConsoleType::RVL_Retail3;
   memory.Write_U32(static_cast<u32>(board_model), 0x0000002c);  // Board Model
@@ -492,7 +508,10 @@ bool CBoot::SetupWiiMemory(Core::System& system, IOS::HLE::IOSC::ConsoleType con
   memory.Write_U32(0x00000000, 0x000030c4);               // EXI
   memory.Write_U32(0x00000000, 0x000030dc);               // Time
   memory.Write_U32(0xffffffff, 0x000030d8);               // Unknown, set by any official NAND title
-  memory.Write_U16(0x8201, 0x000030e6);                   // Dev console / debug capable
+  if (console_type == IOS::HLE::IOSC::ConsoleType::RVA)
+    memory.Write_U16(0x8300, 0x000030e6);  // Arcade console type
+  else
+    memory.Write_U16(0x8201, 0x000030e6);  // Dev console / debug capable
   memory.Write_U32(0x00000000, 0x000030f0);               // Apploader
 
   // During the boot process, 0x315c is first set to 0xdeadbeef by IOS

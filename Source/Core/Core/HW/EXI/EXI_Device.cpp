@@ -9,6 +9,7 @@
 #include "Core/HW/EXI/EXI_DeviceAD16.h"
 #include "Core/HW/EXI/EXI_DeviceAGP.h"
 #include "Core/HW/EXI/EXI_DeviceBaseboard.h"
+#include "Core/HW/EXI/EXI_DeviceRVA.h"
 #include "Core/HW/EXI/EXI_DeviceDummy.h"
 #include "Core/HW/EXI/EXI_DeviceEthernet.h"
 #include "Core/HW/EXI/EXI_DeviceGecko.h"
@@ -179,6 +180,10 @@ std::unique_ptr<IEXIDevice> EXIDevice_Create(Core::System& system, const EXIDevi
 
   case EXIDeviceType::Baseboard:
     result = std::make_unique<CEXIBaseboard>(system);
+    break;
+
+  case EXIDeviceType::RVA:
+    result = std::make_unique<CEXIRVA>(system);
     break;
 
   case EXIDeviceType::None:

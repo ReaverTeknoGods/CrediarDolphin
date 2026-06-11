@@ -151,6 +151,7 @@
 #define WII_BTDINF_BACKUP "btdinf.bak"
 
 #define WII_SETTING "setting.txt"
+#define WII_RVA "RVA.txt"
 
 #define GECKO_CODE_HANDLER "codehandler.bin"
 
