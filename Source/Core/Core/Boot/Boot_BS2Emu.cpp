@@ -392,7 +392,9 @@ bool CBoot::SetupWiiMemory(Core::System& system, IOS::HLE::IOSC::ConsoleType con
   }
 
   std::string serno;
-  std::string model = "RVL-001(" + region_setting.area + ")";
+  std::string model =
+      (console_type == IOS::HLE::IOSC::ConsoleType::RVA ? "RVT-001(" : "RVL-001(") +
+      region_setting.area + ")";
   CreateSystemMenuTitleDirs();
   const std::string settings_file_path(Common::GetTitleDataPath(Titles::SYSTEM_MENU) +
                                        "/" WII_SETTING);

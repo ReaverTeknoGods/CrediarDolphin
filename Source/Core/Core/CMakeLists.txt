@@ -218,8 +218,6 @@ add_library(core
   HW/EXI/EXI_DeviceMemoryCard.h
   HW/EXI/EXI_DeviceModem.cpp
   HW/EXI/EXI_DeviceModem.h
-  HW/EXI/EXI_DeviceAMBaseboard.cpp
-  HW/EXI/EXI_DeviceAMBaseboard.h
   HW/EXI/EXI_DeviceRVA.cpp
   HW/EXI/EXI_DeviceRVA.h
   HW/EXI/EXI.cpp
