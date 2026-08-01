@@ -41,6 +41,8 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
+          # Gradle 9.6.1's official wrapper is newer than the action checksum allowlist.
+          validate-wrappers: false
           cache-provider: basic
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
