@@ -58,6 +58,8 @@ import org.dolphinemu.dolphinemu.fragments.SaveLoadStateFragment
 import org.dolphinemu.dolphinemu.fragments.SaveLoadStateFragment.SaveOrLoad
 import org.dolphinemu.dolphinemu.overlay.InputOverlay
 import org.dolphinemu.dolphinemu.overlay.InputOverlayPointer
+import org.dolphinemu.dolphinemu.teknoparrot.TeknoParrotInputRouter
+import org.dolphinemu.dolphinemu.teknoparrot.TeknoParrotSession
 import org.dolphinemu.dolphinemu.ui.main.MainPresenter
 import org.dolphinemu.dolphinemu.ui.main.ThemeProvider
 import org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner
@@ -188,9 +190,19 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
 
         MainPresenter.skipRescanningLibrary()
 
+        val companionLaunch = TeknoParrotSession.isLaunchIntent(intent)
+        val companionGame = if (companionLaunch) TeknoParrotSession.begin(this, intent) else null
+        if (companionLaunch && companionGame == null) {
+            finishAndRemoveTask()
+            return
+        }
+        if (companionLaunch)
+            TeknoParrotSession.attachActivity(this)
+
         if (savedInstanceState == null) {
             // Get params we were passed
-            paths = intent.getStringArrayExtra(EXTRA_SELECTED_GAMES)
+            paths = companionGame?.let { arrayOf(it) }
+                ?: intent.getStringArrayExtra(EXTRA_SELECTED_GAMES)
             riivolution = intent.getBooleanExtra(EXTRA_RIIVOLUTION, false)
             launchSystemMenu = intent.getBooleanExtra(EXTRA_SYSTEM_MENU, false)
             hasUserPausedEmulation =
@@ -200,6 +212,8 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
         } else {
             isActivityRecreated = true
             restoreState(savedInstanceState)
+            if (companionGame != null)
+                paths = arrayOf(companionGame)
         }
 
         settings = Settings()
@@ -320,6 +334,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     }
 
     fun onTitleChanged() {
+        TeknoParrotSession.markRunning(this)
         if (!menuToastShown) {
             // The reason why this doesn't run earlier is because we want to be sure the boot succeeded.
             Toast.makeText(this, R.string.emulation_menu_help, Toast.LENGTH_LONG).show()
@@ -339,8 +354,11 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations)
+            TeknoParrotSession.finish(this)
         super.onDestroy()
-        settings.close()
+        if (::settings.isInitialized)
+            settings.close()
     }
 
     override fun onBackPressed() {
@@ -542,6 +560,8 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
 
     // Gets button presses
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (TeknoParrotInputRouter.dispatchKeyEvent(event))
+            return true
         if (!menuVisible) {
             if (ControllerInterface.dispatchKeyEvent(event)) {
                 return true
@@ -979,6 +999,8 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (TeknoParrotInputRouter.dispatchMotionEvent(event))
+            return true
         if (!menuVisible) {
             if (ControllerInterface.dispatchGenericMotionEvent(event)) {
                 return true

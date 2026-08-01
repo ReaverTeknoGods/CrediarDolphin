@@ -30,6 +30,8 @@ import org.dolphinemu.dolphinemu.features.settings.model.BooleanSetting
 import org.dolphinemu.dolphinemu.features.settings.model.IntSetting
 import org.dolphinemu.dolphinemu.features.settings.model.IntSetting.Companion.getSettingForSIDevice
 import org.dolphinemu.dolphinemu.features.settings.model.IntSetting.Companion.getSettingForWiimoteSource
+import org.dolphinemu.dolphinemu.teknoparrot.TeknoParrotArcadeOverlay
+import org.dolphinemu.dolphinemu.teknoparrot.TeknoParrotSession
 import java.util.Arrays
 
 /**
@@ -45,6 +47,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     private val overlayDpads: MutableSet<InputOverlayDrawableDpad> = HashSet()
     private val overlayJoysticks: MutableSet<InputOverlayDrawableJoystick> = HashSet()
     private var overlayPointer: InputOverlayPointer? = null
+    private val teknoParrotArcadeOverlay = TeknoParrotArcadeOverlay()
 
     private var surfacePosition: Rect? = null
 
@@ -118,6 +121,11 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     override fun draw(canvas: Canvas) {
         super.draw(canvas)
 
+        if (TeknoParrotSession.isActive) {
+            teknoParrotArcadeOverlay.draw(canvas)
+            return
+        }
+
         for (button in overlayButtons) {
             button.draw(canvas)
         }
@@ -132,6 +140,12 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     }
 
     override fun onTouch(v: View, event: MotionEvent): Boolean {
+        if (TeknoParrotSession.isActive) {
+            val handled = teknoParrotArcadeOverlay.onTouch(event)
+            invalidate()
+            return handled
+        }
+
         if (editMode) {
             return onTouchWhileEditing(event)
         }
@@ -429,6 +443,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     }
 
     fun onDestroy() {
+        teknoParrotArcadeOverlay.clear()
         unregisterControllers()
     }
 
@@ -990,6 +1005,11 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
         overlayButtons.removeAll(overlayButtons)
         overlayDpads.removeAll(overlayDpads)
         overlayJoysticks.removeAll(overlayJoysticks)
+
+        if (TeknoParrotSession.isActive) {
+            invalidate()
+            return
+        }
 
         val orientation =
             if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) "-Portrait" else ""

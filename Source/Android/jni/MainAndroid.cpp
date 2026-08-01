@@ -42,6 +42,7 @@
 #include "Core/Core.h"
 #include "Core/DolphinAnalytics.h"
 #include "Core/HW/DVD/DVDInterface.h"
+#include "Core/HW/TeknoParrotJvsState.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/HW/WiimoteReal/WiimoteReal.h"
 #include "Core/Host.h"
@@ -66,7 +67,6 @@
 
 #include "jni/AndroidCommon/AndroidCommon.h"
 #include "jni/AndroidCommon/IDCache.h"
-#include "jni/Host.h"
 
 namespace
 {
@@ -503,7 +503,6 @@ JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_NativeLibrary_RefreshWiimo
 
 JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_NativeLibrary_ReloadConfig(JNIEnv*, jclass)
 {
-  HostThreadLock guard;
   SConfig::GetInstance().LoadSettings();
 }
 
@@ -644,7 +643,6 @@ JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_NativeLibrary_RunSystemMen
 JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_NativeLibrary_ChangeDisc(JNIEnv* env, jclass,
                                                                                jstring jFile)
 {
-  HostThreadLock guard;
   const std::string path = GetJString(env, jFile);
   __android_log_print(ANDROID_LOG_INFO, DOLPHIN_TAG, "Change Disc: %s", path.c_str());
   auto& system = Core::System::GetInstance();
@@ -790,5 +788,38 @@ Java_org_dolphinemu_dolphinemu_NativeLibrary_GetCurrentTitleDescriptionUnchecked
     description = SConfig::GetInstance().GetTitleDescription();
 
   return ToJString(env, description);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_dolphinemu_dolphinemu_teknoparrot_TeknoParrotJvsInput_setInputPageFileDescriptor(
+    JNIEnv*, jclass, jint fd)
+{
+  return static_cast<jboolean>(TeknoParrotJvsState::SetInputPageFileDescriptor(fd));
+}
+
+JNIEXPORT void JNICALL
+Java_org_dolphinemu_dolphinemu_teknoparrot_TeknoParrotJvsInput_clearInputPage(JNIEnv*, jclass)
+{
+  TeknoParrotJvsState::ClearInputPage();
+}
+
+JNIEXPORT void JNICALL
+Java_org_dolphinemu_dolphinemu_teknoparrot_TeknoParrotJvsInput_setOverlayButton(
+    JNIEnv*, jclass, jint button, jboolean pressed)
+{
+  TeknoParrotJvsState::SetOverlayButton(static_cast<u32>(button), pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_dolphinemu_dolphinemu_teknoparrot_TeknoParrotJvsInput_setOverlayAxis(
+    JNIEnv*, jclass, jint axis, jfloat value, jboolean active)
+{
+  TeknoParrotJvsState::SetOverlayAxis(static_cast<u32>(axis), value, active == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_dolphinemu_dolphinemu_teknoparrot_TeknoParrotJvsInput_clearOverlayInput(JNIEnv*, jclass)
+{
+  TeknoParrotJvsState::ClearOverlayInput();
 }
 }

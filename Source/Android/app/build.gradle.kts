@@ -1,8 +1,45 @@
+import org.gradle.api.GradleException
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.androidx.baselineprofile)
+}
+
+val teknoDolphinApplicationId = providers.gradleProperty("teknodolphin.applicationId")
+    .orElse("com.teknogods.teknodolphin")
+val teknoDolphinSigningPropertiesFile = rootProject.file("teknodolphin_keystore.properties")
+val teknoDolphinSigningProperties = Properties().apply {
+    if (teknoDolphinSigningPropertiesFile.isFile) {
+        teknoDolphinSigningPropertiesFile.inputStream().use(::load)
+    }
+}
+
+fun teknoDolphinSigningProperty(name: String): String? {
+    val fileValue = teknoDolphinSigningProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+    if (fileValue != null)
+        return fileValue
+
+    val environmentName = when (name) {
+        "storeFile" -> "ANDROID_SIGNING_STORE_FILE"
+        "storePassword" -> "ANDROID_SIGNING_STORE_PASSWORD"
+        "keyAlias" -> "ANDROID_SIGNING_KEY_ALIAS"
+        "keyPassword" -> "ANDROID_SIGNING_KEY_PASSWORD"
+        else -> return null
+    }
+    return System.getenv(environmentName)?.takeIf { it.isNotBlank() }
+}
+
+val teknoDolphinSigningReady =
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .all { teknoDolphinSigningProperty(it) != null }
+
+if (teknoDolphinSigningPropertiesFile.isFile && !teknoDolphinSigningReady) {
+    throw GradleException(
+        "teknodolphin_keystore.properties is missing one or more required signing keys."
+    )
 }
 
 @Suppress("UnstableApiUsage")
@@ -36,28 +73,32 @@ android {
     }
 
     defaultConfig {
-        applicationId = "org.dolphinemu.dolphinemu"
+        applicationId = teknoDolphinApplicationId.get()
         minSdk = 24
         targetSdk = 37
 
-        versionCode = getBuildVersionCode()
+        versionCode = providers.gradleProperty("teknodolphin.versionCode").orNull?.toInt()
+            ?: getBuildVersionCode()
 
-        versionName = getGitVersion()
+        versionName = providers.gradleProperty("teknodolphin.versionName").orNull
+            ?: getGitVersion()
 
         buildConfigField("String", "GIT_HASH", "\"${getGitHash()}\"")
         buildConfigField("String", "BRANCH", "\"${getBranch()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters.add("arm64-v8a")
+        }
     }
 
     signingConfigs {
-        create("release") {
-            if (project.hasProperty("keystore")) {
-                storeFile = file(project.property("keystore")!!)
-                storePassword = project.property("storepass").toString()
-                keyAlias = project.property("keyalias").toString()
-                keyPassword = project.property("keypass").toString()
-            }
+        create("teknoParrotRelease") {
+            teknoDolphinSigningProperty("storeFile")?.let { storeFile = rootProject.file(it) }
+            storePassword = teknoDolphinSigningProperty("storePassword")
+            keyAlias = teknoDolphinSigningProperty("keyAlias")
+            keyPassword = teknoDolphinSigningProperty("keyPassword")
         }
     }
 
@@ -65,13 +106,20 @@ android {
     buildTypes {
         // Signed by release key, allowing for upload to Play Store.
         release {
-            if (project.hasProperty("keystore")) {
-                signingConfig = signingConfigs.getByName("release")
+            // Local release builds remain installable with the debug key. The
+            // release workflow supplies the shared TeknoParrot production key.
+            signingConfig = if (teknoDolphinSigningReady) {
+                signingConfigs.getByName("teknoParrotRelease")
+            } else {
+                signingConfigs.getByName("debug")
             }
 
-            resValue("string", "app_name_suffixed", "Dolphin Emulator")
-            isMinifyEnabled = true
-            isShrinkResources = true
+            resValue("string", "app_name_suffixed", "TeknoDolphin")
+            // AGP 9.1's bundled R8 crashes while optimizing this fork's mixed
+            // legacy/current Android JNI surface. This private companion values
+            // reproducible bytecode over Play Store download-size shrinking.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -81,7 +129,7 @@ android {
         // Signed by debug key disallowing distribution on Play Store.
         // Attaches "debug" suffix to version and package name, allowing installation alongside the release build.
         debug {
-            resValue("string", "app_name_suffixed", "Dolphin Debug")
+            resValue("string", "app_name_suffixed", "TeknoDolphin Debug")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isJniDebuggable = true
@@ -105,7 +153,7 @@ android {
                     "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
                     // , "-DENABLE_GENERIC=ON"
                 )
-                abiFilters("arm64-v8a", "x86_64") //, "armeabi-v7a", "x86"
+                abiFilters("arm64-v8a")
 
                 // Uncomment the line below if you don't want to build the C++ unit tests
                 //targets("main", "hook_impl", "main_hook", "gsl_alloc_hook", "file_redirect_hook")

@@ -55,29 +55,13 @@
 
         <activity
             android:name=".ui.main.MainActivity"
-            android:exported="true"
-            android:theme="@style/Theme.Dolphin.Splash.Main">
-
-            <!-- This intentfilter marks this Activity as the one that gets launched from Home screen. -->
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false"
+            android:theme="@style/Theme.Dolphin.Splash.Main" />
 
         <activity
             android:name=".ui.main.TvMainActivity"
-            android:exported="true"
-            android:theme="@style/Theme.Dolphin.Splash.TV">
-
-            <!-- This intentfilter marks this Activity as the one that gets launched from Home screen. -->
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
-            </intent-filter>
-        </activity>
+            android:exported="false"
+            android:theme="@style/Theme.Dolphin.Splash.TV" />
 
         <activity
             android:name=".features.settings.ui.SettingsActivity"
@@ -94,7 +78,10 @@
 
         <activity
             android:name=".activities.EmulationActivity"
-            android:exported="false"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:permission="com.teknoparrot.permission.BIND_BRIDGE"
             android:theme="@style/Theme.Dolphin.Main"
             android:preferMinimalPostProcessing="true"/>
 
@@ -112,16 +99,7 @@
 
         <activity
             android:name=".activities.AppLinkActivity"
-            android:exported="true">
-
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data
-                    android:host="@string/host"
-                    android:scheme="@string/scheme"/>
-            </intent-filter>
-        </activity>
+            android:exported="false" />
 
         <activity
             android:name=".activities.ConvertActivity"
@@ -158,6 +136,24 @@
             android:name=".services.SyncProgramsJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
+
+        <receiver
+            android:name=".teknoparrot.TeknoParrotSessionControlReceiver"
+            android:exported="true"
+            android:permission="com.teknoparrot.permission.BIND_BRIDGE">
+            <intent-filter>
+                <action android:name="com.teknoparrot.dolphin.action.QUERY_SESSION" />
+                <action android:name="com.teknoparrot.dolphin.action.STOP_GAME" />
+                <action android:name="com.teknoparrot.dolphin.action.QUERY_CATALOG" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".teknoparrot.TeknoParrotGameImportActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:permission="com.teknoparrot.permission.BIND_BRIDGE"
+            android:theme="@style/Theme.Dolphin.Main" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

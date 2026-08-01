@@ -4,6 +4,7 @@
 #include "Core/HW/Triforce/IOPorts.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include <fmt/ranges.h>
 
@@ -15,6 +16,8 @@
 #include "Core/HW/GCPad.h"
 #include "Core/HW/SI/SI.h"
 #include "Core/HW/SI/SI_Device.h"
+#include "Core/HW/TeknoParrotJvsState.h"
+#include "Core/HW/Triforce/FZeroAX.h"
 #include "Core/HW/Triforce/ICCardReader.h"
 #include "Core/System.h"
 
@@ -23,6 +26,70 @@
 
 namespace Triforce
 {
+
+namespace
+{
+struct TeknoParrotPlayerInput
+{
+  bool start;
+  bool service;
+  bool button1;
+  bool button2;
+  bool button3;
+  bool left;
+  bool up;
+  bool right;
+  bool down;
+  bool button4;
+  bool button5;
+  bool button6;
+  bool button7;
+  bool button8;
+  bool button9;
+};
+
+TeknoParrotPlayerInput GetTeknoParrotPlayerInput(u32 control, std::size_t player)
+{
+  constexpr std::array<u32, 2> START{0x00000002, 0x00000008};
+  constexpr std::array<u32, 2> SERVICE{0x00000040, 0x00000100};
+  constexpr std::array<u32, 2> BUTTON1{0x00000004, 0x00000010};
+  constexpr std::array<u32, 2> BUTTON2{0x00000020, 0x00000080};
+  constexpr std::array<u32, 2> BUTTON3{0x00000200, 0x00004000};
+  constexpr std::array<u32, 2> LEFT{0x00000400, 0x00008000};
+  constexpr std::array<u32, 2> UP{0x00000800, 0x00010000};
+  constexpr std::array<u32, 2> RIGHT{0x00001000, 0x00020000};
+  constexpr std::array<u32, 2> DOWN{0x00002000, 0x00040000};
+  constexpr std::array<u32, 2> BUTTON4{0x00080000, 0x00800000};
+  constexpr std::array<u32, 2> BUTTON5{0x00100000, 0x01000000};
+  constexpr std::array<u32, 2> BUTTON6{0x00200000, 0x02000000};
+  constexpr std::array<u32, 2> BUTTON7{0x00400000, 0x04000000};
+  constexpr std::array<u32, 2> BUTTON8{0x08000000, 0x20000000};
+  constexpr std::array<u32, 2> BUTTON9{0x10000000, 0x40000000};
+
+  return {
+      .start = (control & START[player]) != 0,
+      .service = (control & SERVICE[player]) != 0,
+      .button1 = (control & BUTTON1[player]) != 0,
+      .button2 = (control & BUTTON2[player]) != 0,
+      .button3 = (control & BUTTON3[player]) != 0,
+      .left = (control & LEFT[player]) != 0,
+      .up = (control & UP[player]) != 0,
+      .right = (control & RIGHT[player]) != 0,
+      .down = (control & DOWN[player]) != 0,
+      .button4 = (control & BUTTON4[player]) != 0,
+      .button5 = (control & BUTTON5[player]) != 0,
+      .button6 = (control & BUTTON6[player]) != 0,
+      .button7 = (control & BUTTON7[player]) != 0,
+      .button8 = (control & BUTTON8[player]) != 0,
+      .button9 = (control & BUTTON9[player]) != 0,
+  };
+}
+
+u16 ExpandTeknoParrotAnalog(u8 value)
+{
+  return Common::ExpandValue<u16>(value, 8);
+}
+}  // namespace
 
 void IOPorts::Update()
 {
@@ -166,6 +233,184 @@ void Common_IOAdapter::Update()
     // Coin button
     if (pad_status.switches & SWITCH_COIN)
       coin_inputs[i] = true;
+  }
+}
+
+void TeknoParrot_IOAdapter::Update()
+{
+  TeknoParrotJvsState::Snapshot snapshot;
+  if (!TeknoParrotJvsState::ReadSnapshot(&snapshot))
+    return;
+
+  u32 control = 0;
+  u32 coin = 0;
+  std::memcpy(&control, snapshot.data() + 8, sizeof(control));
+  std::memcpy(&coin, snapshot.data() + 32, sizeof(coin));
+
+  auto* const io_ports = GetIOPorts();
+  if ((control & 0x00000001) != 0 && AMMediaboard::GetTestMenu())
+    *io_ports->GetSystemInputs() |= 0x80;
+
+  std::array<TeknoParrotPlayerInput, IOPorts::PLAYER_COUNT> players{
+      GetTeknoParrotPlayerInput(control, 0), GetTeknoParrotPlayerInput(control, 1)};
+
+  for (std::size_t player = 0; player != players.size(); ++player)
+  {
+    if (players[player].service)
+      io_ports->GetSwitchInputs(static_cast<u32>(player))[0] |= 0x40;
+  }
+
+  io_ports->GetCoinInputs()[0] = coin != 0;
+
+  const auto analog_inputs = io_ports->GetAnalogInputs();
+
+  using namespace AMMediaboard;
+  switch (GetGameType())
+  {
+  case FZeroAX:
+  case FZeroAXMonster:
+  {
+    const auto& p1 = players[0];
+    const auto p1_switches = io_ports->GetSwitchInputs(0);
+    const auto p2_switches = io_ports->GetSwitchInputs(1);
+
+    if (p1.start)
+      p1_switches[0] |= 0x80;
+    if (p1.button1)
+      p1_switches[0] |= 0x02;  // Boost
+    if (p1.button4)
+      p1_switches[0] |= 0x20;
+    if (p1.button5)
+      p1_switches[0] |= 0x10;
+    if (p1.button6)
+      p1_switches[0] |= 0x08;
+    if (p1.button7)
+      p1_switches[0] |= 0x04;
+    if (p1.button8)
+      p2_switches[0] |= 0x20;  // Paddle left
+    if (p1.button2)
+      p2_switches[0] |= 0x10;  // Paddle right
+
+    // Preserve the native motor initialization's servo-position override.
+    if (!m_fzero_steering_wheel || !m_fzero_steering_wheel->IsInitializing())
+      analog_inputs[0] = ExpandTeknoParrotAnalog(snapshot[12]);
+    analog_inputs[1] = ExpandTeknoParrotAnalog(snapshot[13]);
+    analog_inputs[4] = ExpandTeknoParrotAnalog(snapshot[14]);
+    analog_inputs[5] = ExpandTeknoParrotAnalog(snapshot[15]);
+    break;
+  }
+  case MarioKartGP:
+  case MarioKartGP2:
+  {
+    const auto& p1 = players[0];
+    const auto switches = io_ports->GetSwitchInputs(0);
+    if (p1.start)
+      switches[0] |= 0x80;
+    if (p1.button1)
+      switches[1] |= 0x20;  // Item
+    if (p1.button2)
+      switches[1] |= 0x02;  // VS-Cancel
+
+    analog_inputs[0] = ExpandTeknoParrotAnalog(snapshot[12]);
+    analog_inputs[1] = ExpandTeknoParrotAnalog(snapshot[14]);
+    analog_inputs[2] = ExpandTeknoParrotAnalog(snapshot[15]);
+    break;
+  }
+  case VirtuaStriker3:
+  {
+    for (std::size_t player = 0; player != players.size(); ++player)
+    {
+      const auto& input = players[player];
+      const auto switches = io_ports->GetSwitchInputs(static_cast<u32>(player));
+      if (input.start)
+        switches[0] |= 0x80;
+      if (input.up)
+        switches[0] |= 0x20;
+      if (input.down)
+        switches[0] |= 0x10;
+      if (input.left)
+        switches[0] |= 0x08;
+      if (input.right)
+        switches[0] |= 0x04;
+      if (input.button1)
+        switches[0] |= 0x01;
+      if (input.button2)
+        switches[1] |= 0x80;
+      if (input.button3)
+        switches[0] |= 0x02;
+    }
+    break;
+  }
+  case VirtuaStriker4:
+  case VirtuaStriker4_2006:
+  {
+    for (std::size_t player = 0; player != players.size(); ++player)
+    {
+      const auto& input = players[player];
+      const auto switches = io_ports->GetSwitchInputs(static_cast<u32>(player));
+      if (input.start)
+        switches[0] |= 0x80;
+      if (input.button1)
+        switches[0] |= 0x01;
+      if (input.button2)
+        switches[0] |= 0x02;
+      if (input.button3)
+        switches[1] |= 0x80;
+      if (input.button9)
+        switches[1] |= 0x40;
+      if (input.button4)
+        switches[0] |= 0x20;
+      if (input.button5)
+        switches[0] |= 0x08;
+      if (input.button6)
+        switches[0] |= 0x04;
+    }
+
+    analog_inputs[0] = ExpandTeknoParrotAnalog(u8(0xff - snapshot[13]));
+    analog_inputs[1] = ExpandTeknoParrotAnalog(snapshot[12]);
+    analog_inputs[2] = ExpandTeknoParrotAnalog(u8(0xff - snapshot[15]));
+    analog_inputs[3] = ExpandTeknoParrotAnalog(snapshot[14]);
+    break;
+  }
+  case GekitouProYakyuu:
+  {
+    for (std::size_t player = 0; player != players.size(); ++player)
+    {
+      const auto& input = players[player];
+      const auto switches = io_ports->GetSwitchInputs(static_cast<u32>(player));
+      if (input.start)
+        switches[0] |= 0x80;
+      if (input.up)
+        switches[0] |= 0x20;
+      if (input.down)
+        switches[0] |= 0x10;
+      if (input.left)
+        switches[0] |= 0x08;
+      if (input.right)
+        switches[0] |= 0x04;
+      if (input.button1)
+        switches[0] |= 0x01;
+      if (input.button2)
+        switches[0] |= 0x02;
+      if (input.button3)
+        switches[1] |= 0x80;
+    }
+    break;
+  }
+  case KeyOfAvalon:
+  {
+    const auto& p1 = players[0];
+    const auto switches = io_ports->GetSwitchInputs(0);
+    if (p1.start)
+      switches[0] |= 0x80;
+    if (p1.button1)
+      switches[0] |= 0x04;
+    if (p1.button2)
+      switches[0] |= 0x08;
+    break;
+  }
+  default:
+    break;
   }
 }
 

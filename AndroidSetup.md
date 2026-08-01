@@ -32,3 +32,34 @@ Before committing or submitting a pull request, reformat any Java or Kotlin file
 ## Compiling from the Command-Line
 
 For command-line users, any task may be executed with `cd Source/Android` followed by `gradlew <task-name>`. In particular, `gradlew assemble` builds debug and release versions of the application (which are placed in `Source/Android/app/build/outputs/apk`).
+
+This fork's supported TPUI companion target is a 64-bit ARM release build:
+
+```powershell
+cd Source/Android
+./gradlew :app:assembleRelease `
+  "-Pteknodolphin.applicationId=com.teknogods.teknodolphin" `
+  "-Pteknodolphin.versionCode=1" `
+  "-Pteknodolphin.versionName=1.0.0.1"
+```
+
+The APK is written to `Source/Android/app/build/outputs/apk/release`. The build requires JDK 17, Android platform/build-tools 37, NDK `30.0.15729638`, CMake `3.31.6` or newer, and recursively initialized Git submodules. Only `arm64-v8a` is packaged.
+
+For a production-signed build, create the ignored `Source/Android/teknodolphin_keystore.properties` file:
+
+```properties
+storeFile=C:/secure/teknoparrot-release.keystore
+storePassword=...
+keyAlias=...
+keyPassword=...
+```
+
+Without it, a local release uses Android's debug signer and is suitable only for static/local validation. Canonical GitHub releases require the shared TeknoParrot signing secrets and verify the expected certificate digest before publication.
+
+## TeknoParrotUI companion contract
+
+The release package is `com.teknogods.teknodolphin`. It intentionally has no launcher entry. TPUI explicitly starts `org.dolphinemu.dolphinemu.activities.EmulationActivity` using action `com.teknoparrot.dolphin.action.LAUNCH_GAME`; the activity and session-control receiver require the signature permission `com.teknoparrot.permission.BIND_BRIDGE`.
+
+Launch extras use the `com.teknoparrot.dolphin.extra.*` namespace: `GAME_PATH`, `GAME_ID`, `PROFILE_NAME`, `INPUT_PAGE_PATH`, `CALLBACK_PACKAGE`, and `SESSION_TOKEN`. Query/stop actions are `QUERY_SESSION` and `STOP_GAME`; status broadcasts use `SESSION_STATUS`. The companion accepts only non-empty Dolphin images under its own `files/TeknoParrot/games` directory and maps the legacy 4096-byte `TeknoParrot_JvsState.page` bridge from its `files/TeknoParrot/bridge` directory.
+
+The rolling updater release tag is `teknodolphin-android`; assets are named `teknodolphin-<numeric-version>-android-arm64.apk` with a matching `.sha256` sidecar.

@@ -55,18 +55,6 @@ JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_model_GameFileCache_setIso
   Config::SetIsoPaths(JStringArrayToVector(env, paths));
 }
 
-JNIEXPORT jobjectArray JNICALL
-Java_org_dolphinemu_dolphinemu_model_GameFileCache_getIsoPaths(JNIEnv* env, jclass)
-{
-  return VectorToJStringArray(env, Config::GetIsoPaths());
-}
-
-JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_model_GameFileCache_setIsoPaths(
-    JNIEnv* env, jclass, jobjectArray paths)
-{
-  Config::SetIsoPaths(JStringArrayToVector(env, paths));
-}
-
 JNIEXPORT jint JNICALL Java_org_dolphinemu_dolphinemu_model_GameFileCache_getSize(JNIEnv* env,
                                                                                   jobject obj)
 {

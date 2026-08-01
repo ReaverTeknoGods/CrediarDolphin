@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- Development variants remain directly launchable. Release builds are
+             signature-protected TPUI companions with no launcher surface. -->
+        <activity
+            android:name=".ui.main.MainActivity"
+            android:exported="true"
+            tools:replace="android:exported">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ui.main.TvMainActivity"
+            android:exported="true"
+            tools:replace="android:exported">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".activities.EmulationActivity"
+            tools:remove="android:permission" />
+        <receiver
+            android:name=".teknoparrot.TeknoParrotSessionControlReceiver"
+            tools:remove="android:permission" />
+        <activity
+            android:name=".teknoparrot.TeknoParrotGameImportActivity"
+            tools:remove="android:permission" />
+    </application>
+</manifest>

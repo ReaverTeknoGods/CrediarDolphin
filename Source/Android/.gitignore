@@ -19,6 +19,7 @@
 
 # Local configuration file (sdk path, etc)
 local.properties
+teknodolphin_keystore.properties
 
 # Eclipse project files
 .classpath

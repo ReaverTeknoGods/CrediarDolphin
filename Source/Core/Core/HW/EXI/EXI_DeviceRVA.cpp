@@ -4,6 +4,7 @@
 #include "Core/HW/EXI/EXI_DeviceRVA.h"
 
 #include <locale>
+#include <cstring>
 #include <string>
 
 #include "Common/CommonTypes.h"
@@ -25,6 +26,7 @@
 #include "Core/HW/MMIO.h"
 #include "Core/HW/Memmap.h"
 #include "Core/HW/SI/SI_DeviceGCController.h"
+#include "Core/HW/TeknoParrotJvsState.h"
 #include "Core/IOS/ES/ES.h"
 #include "Core/PowerPC/PPCSymbolDB.h"
 #include "Core/PowerPC/PowerPC.h"
@@ -406,6 +408,10 @@ void CEXIJVS::Write(RVAMemoryMap address, u32 value)
             {
               control = *reinterpret_cast<u32*>(static_cast<u8*>(g_jvs_view_ptr) + 8);
             }
+#elif defined(ANDROID)
+            TeknoParrotJvsState::Snapshot tekno_snapshot;
+            if (TeknoParrotJvsState::ReadSnapshot(&tekno_snapshot))
+              std::memcpy(&control, tekno_snapshot.data() + 8, sizeof(control));
 #endif
 
             /*
@@ -557,6 +563,10 @@ void CEXIJVS::Write(RVAMemoryMap address, u32 value)
             {
               coin_state = *reinterpret_cast<u32*>(static_cast<u8*>(g_jvs_view_ptr) + 32);
             }
+#elif defined(ANDROID)
+            TeknoParrotJvsState::Snapshot tekno_snapshot;
+            if (TeknoParrotJvsState::ReadSnapshot(&tekno_snapshot))
+              std::memcpy(&coin_state, tekno_snapshot.data() + 32, sizeof(coin_state));
 #endif
 
             // Check coin button state from shared memory (direct value, not bit flag)

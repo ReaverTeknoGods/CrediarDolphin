@@ -1,0 +1,281 @@
+name: Build Android
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: teknodolphin-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: TeknoDolphin ARM64 APK
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+    defaults:
+      run:
+        working-directory: Source/Android
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Confirm checked-out source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build packages
+        run: yes | sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;30.0.15729638" "cmake;3.31.6" >/dev/null || true
+
+      - name: Restore native compiler cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: teknodolphin-ccache-v1-${{ runner.os }}-ndk30-${{ hashFiles('Source/Android/app/build.gradle.kts', '**/CMakeLists.txt', '**/*.cmake') }}-${{ github.sha }}
+          restore-keys: |
+            teknodolphin-ccache-v1-${{ runner.os }}-ndk30-${{ hashFiles('Source/Android/app/build.gradle.kts', '**/CMakeLists.txt', '**/*.cmake') }}-
+            teknodolphin-ccache-v1-${{ runner.os }}-ndk30-
+
+      - name: Configure native compiler cache
+        id: ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ccache
+          ccache --set-config=max_size=4G
+          ccache --zero-stats
+
+      - name: Configure TeknoParrot production signing
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'ReaverTeknoGods/CrediarDolphin' &&
+          github.ref == 'refs/heads/master'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64"
+          test -n "$STORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/teknoparrot-release.keystore"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/teknoparrot-release.keystore" \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" \
+            > teknodolphin_keystore.properties
+
+      - name: Generate monotonic Android version
+        id: version
+        run: |
+          VERSION_CODE="$(( $(date -u +%s) - 1700000000 ))"
+          VERSION_NAME="1.0.0.${VERSION_CODE}"
+          test "$VERSION_CODE" -gt 1000000
+          test "$VERSION_CODE" -le 2147483647
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          ./gradlew :app:assembleRelease --stacktrace \
+            -Pteknodolphin.applicationId="com.teknogods.teknodolphin" \
+            -Pteknodolphin.versionCode="${{ steps.version.outputs.code }}" \
+            -Pteknodolphin.versionName="${{ steps.version.outputs.name }}"
+
+      - name: Report native compiler cache
+        if: always() && steps.ccache.outcome == 'success'
+        run: ccache --show-stats
+
+      - name: Verify Gradle APK metadata
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          metadata_path = Path("app/build/outputs/apk/release/output-metadata.json")
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          if metadata.get("applicationId") != "com.teknogods.teknodolphin":
+              raise SystemExit(f"unexpected applicationId: {metadata.get('applicationId')}")
+          if metadata.get("variantName") != "release":
+              raise SystemExit(f"unexpected variant: {metadata.get('variantName')}")
+          elements = metadata.get("elements", [])
+          if len(elements) != 1:
+              raise SystemExit(f"expected one APK, found {len(elements)}")
+          element = elements[0]
+          if element.get("versionCode") != int(os.environ["VERSION_CODE"]):
+              raise SystemExit("versionCode mismatch")
+          if element.get("versionName") != os.environ["VERSION_NAME"]:
+              raise SystemExit("versionName mismatch")
+          apk = metadata_path.parent / element.get("outputFile", "")
+          if not apk.is_file() or len(list(metadata_path.parent.glob("*.apk"))) != 1:
+              raise SystemExit("release APK output is missing or ambiguous")
+          print(apk)
+          PY
+
+      - name: Stage deterministic updater assets
+        id: package
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          mapfile -t APK_FILES < <(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk')
+          test "${#APK_FILES[@]}" -eq 1
+          OUTPUT_DIR="$GITHUB_WORKSPACE/out/teknodolphin-android"
+          APK_PATH="$OUTPUT_DIR/teknodolphin-${VERSION_NAME}-android-arm64.apk"
+          mkdir -p "$OUTPUT_DIR"
+          cp "${APK_FILES[0]}" "$APK_PATH"
+          APK_NAME="$(basename "$APK_PATH")"
+          APK_SIZE="$(stat -c '%s' "$APK_PATH")"
+          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          printf '%s  %s\n' "$APK_SHA256" "$APK_NAME" > "$APK_PATH.sha256"
+          (cd "$OUTPUT_DIR" && sha256sum --check "$APK_NAME.sha256")
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "sha256_path=$APK_PATH.sha256" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+          echo "apk_digest=sha256:$APK_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Verify APK signature, identity, ABI, and TPUI-only surface
+        env:
+          APK_PATH: ${{ steps.package.outputs.apk_path }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          REQUIRE_PRODUCTION_SIGNATURE: >-
+            ${{ github.event_name == 'push' && github.repository == 'ReaverTeknoGods/CrediarDolphin' && github.ref == 'refs/heads/master' }}
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)"
+          test -x "$APKSIGNER"
+          test -x "$AAPT2"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH" | tee "$RUNNER_TEMP/teknodolphin-signature.txt"
+          if [ "$REQUIRE_PRODUCTION_SIGNATURE" = "true" ]; then
+            tr '[:upper:]' '[:lower:]' < "$RUNNER_TEMP/teknodolphin-signature.txt" > "$RUNNER_TEMP/teknodolphin-signature-lower.txt"
+            grep -Fq 'certificate sha-256 digest: c6d8de6b3b0847465e315b7efbe93fd58e940b7cf727b45322704c80e68ec8f1' "$RUNNER_TEMP/teknodolphin-signature-lower.txt"
+          fi
+          "$AAPT2" dump badging "$APK_PATH" > "$RUNNER_TEMP/teknodolphin-badging.txt"
+          grep -Fq "package: name='com.teknogods.teknodolphin' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$RUNNER_TEMP/teknodolphin-badging.txt"
+          grep -Fxq "native-code: 'arm64-v8a'" "$RUNNER_TEMP/teknodolphin-badging.txt"
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK_PATH" > "$RUNNER_TEMP/teknodolphin-manifest.txt"
+          grep -Fq '"org.dolphinemu.dolphinemu.activities.EmulationActivity"' "$RUNNER_TEMP/teknodolphin-manifest.txt"
+          grep -Fq '"org.dolphinemu.dolphinemu.teknoparrot.TeknoParrotSessionControlReceiver"' "$RUNNER_TEMP/teknodolphin-manifest.txt"
+          grep -Fq '"com.teknoparrot.permission.BIND_BRIDGE"' "$RUNNER_TEMP/teknodolphin-manifest.txt"
+          ! grep -Fq '"android.intent.category.LAUNCHER"' "$RUNNER_TEMP/teknodolphin-manifest.txt"
+          ! grep -Fq '"android.intent.category.LEANBACK_LAUNCHER"' "$RUNNER_TEMP/teknodolphin-manifest.txt"
+          ! grep -Fq '"android.intent.action.VIEW"' "$RUNNER_TEMP/teknodolphin-manifest.txt"
+
+      - name: Upload test artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: teknodolphin-android-${{ steps.version.outputs.code }}-${{ github.sha }}
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.sha256_path }}
+          if-no-files-found: error
+
+      - name: Remove stale TeknoDolphin assets
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'ReaverTeknoGods/CrediarDolphin' &&
+          github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          while IFS= read -r asset; do
+            case "$asset" in
+              teknodolphin-*-android-arm64.apk|teknodolphin-*-android-arm64.apk.sha256)
+                gh release delete-asset teknodolphin-android "$asset" --yes
+                ;;
+            esac
+          done < <(gh release view teknodolphin-android --json assets --jq '.assets[].name' 2>/dev/null || true)
+
+      - name: Publish rolling TPUI companion release
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'ReaverTeknoGods/CrediarDolphin' &&
+          github.ref == 'refs/heads/master'
+        uses: ncipollo/release-action@v1
+        with:
+          tag: teknodolphin-android
+          commit: ${{ github.sha }}
+          name: ${{ steps.version.outputs.name }}
+          body: |
+            Automated signed ARM64 TeknoDolphin companion for TeknoParrotUI.
+            The release APK has no standalone launcher entry.
+          prerelease: true
+          allowUpdates: true
+          replacesArtifacts: true
+          removeArtifacts: false
+          artifacts: "${{ steps.package.outputs.apk_path }},${{ steps.package.outputs.sha256_path }}"
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify published updater envelope
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'ReaverTeknoGods/CrediarDolphin' &&
+          github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_NAME: ${{ steps.package.outputs.apk_name }}
+          EXPECTED_SIZE: ${{ steps.package.outputs.apk_size }}
+          EXPECTED_DIGEST: ${{ steps.package.outputs.apk_digest }}
+          EXPECTED_VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/teknodolphin-android" > "$RUNNER_TEMP/teknodolphin-release.json"; then break; fi
+            test "$attempt" -lt 5
+            sleep 2
+          done
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import PurePosixPath
+          from urllib.parse import unquote, urlparse
+
+          release = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "teknodolphin-release.json"), encoding="utf-8"))
+          name = os.environ["EXPECTED_NAME"]
+          if release.get("tag_name") != "teknodolphin-android" or release.get("name") != os.environ["EXPECTED_VERSION"]:
+              raise SystemExit("release tag or version mismatch")
+          assets = [asset for asset in release.get("assets", []) if asset.get("name") == name]
+          if len(assets) != 1:
+              raise SystemExit(f"expected exactly one {name!r} asset")
+          asset = assets[0]
+          parsed = urlparse(asset.get("browser_download_url", ""))
+          if parsed.scheme != "https" or PurePosixPath(unquote(parsed.path)).name != name:
+              raise SystemExit("release asset URL is not authoritative")
+          if asset.get("size") != int(os.environ["EXPECTED_SIZE"]):
+              raise SystemExit("release asset size mismatch")
+          if str(asset.get("digest", "")).lower() != os.environ["EXPECTED_DIGEST"].lower():
+              raise SystemExit("release asset digest mismatch")
+          if not any(item.get("name") == name + ".sha256" for item in release.get("assets", [])):
+              raise SystemExit("release sha256 sidecar is missing")
+          PY

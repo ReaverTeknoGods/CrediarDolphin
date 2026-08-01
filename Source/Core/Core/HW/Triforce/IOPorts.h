@@ -21,6 +21,7 @@ namespace Triforce
 {
 
 class ICCardReader;
+class FZeroAXSteeringWheel;
 class IOAdapter;
 
 // Triforce GPIO peripherals connect to JVS-IO and eachother in game specific ways.
@@ -121,6 +122,23 @@ public:
 
 private:
   Core::System& m_system;
+};
+
+// Applies the legacy TeknoParrot shared-memory control layout after Dolphin's native Triforce
+// adapters have updated their inputs. This keeps TPUI input compatibility while retaining the
+// newer per-game board, motor, card-reader, and serial-device emulation.
+class TeknoParrot_IOAdapter final : public IOAdapter
+{
+public:
+  explicit TeknoParrot_IOAdapter(FZeroAXSteeringWheel* fzero_steering_wheel)
+      : m_fzero_steering_wheel{fzero_steering_wheel}
+  {
+  }
+
+  void Update() override;
+
+private:
+  FZeroAXSteeringWheel* const m_fzero_steering_wheel;
 };
 
 class VirtuaStriker3_IOAdapter final : public IOAdapter
