@@ -6,6 +6,8 @@ package org.dolphinemu.dolphinemu.teknoparrot
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 
@@ -24,7 +26,11 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
             startActivityForResult(
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/octet-stream"
+                    // Providers disagree on arcade-image MIME types (Samsung
+                    // exposes ISO files as application/x-iso9660-image). The
+                    // exact allowlisted filename is validated before and after
+                    // selection, so accepting every provider MIME is safe.
+                    type = "*/*"
                 },
                 PICK_GAME
             )
@@ -38,6 +44,22 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
             return
         val source = data?.data
         if (resultCode != Activity.RESULT_OK || source == null) {
+            finishWith(false)
+            return
+        }
+        val selectedName = runCatching {
+            contentResolver.query(
+                source,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        if (!expectedName.equals(selectedName, ignoreCase = true)) {
+            Log.w(TAG, "Rejected selected game image: expected=$expectedName selected=$selectedName")
             finishWith(false)
             return
         }
@@ -63,6 +85,8 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
                         temporary.delete()
                 }
                 true
+            }.onFailure { error ->
+                Log.e(TAG, "Failed to import $expectedName", error)
             }.getOrDefault(false)
             runOnUiThread { finishWith(imported) }
         }.start()
@@ -76,12 +100,12 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
     private fun isSafeGameName(name: String): Boolean {
         if (name.isBlank() || name.length > 255 || name != File(name).name)
             return false
-        return name.substringAfterLast('.', "").lowercase() in
-            setOf("iso", "gcm", "wbfs", "rvz", "wad", "dol", "elf")
+        return TeknoParrotSupportedGames.isSupportedFileName(name)
     }
 
     companion object {
         const val EXTRA_EXPECTED_FILE = "com.teknoparrot.dolphin.extra.EXPECTED_FILE"
         private const val PICK_GAME = 0xD011
+        private const val TAG = "TeknoParrotImport"
     }
 }
