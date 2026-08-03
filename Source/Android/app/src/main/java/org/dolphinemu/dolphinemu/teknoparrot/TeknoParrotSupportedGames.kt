@@ -49,9 +49,14 @@ internal object TeknoParrotSupportedGames {
     fun findByGameId(gameId: String): TeknoParrotSupportedGame? =
         games.firstOrNull { it.gameId == gameId }
 
+    fun findByFileName(fileName: String): TeknoParrotSupportedGame? =
+        games.firstOrNull { it.fileName.equals(fileName, ignoreCase = true) }
+
+    fun all(): List<TeknoParrotSupportedGame> = games
+
     fun resolve(gameId: String, fileName: String): TeknoParrotSupportedGame? =
         findByGameId(gameId)?.takeIf { it.fileName.equals(fileName, ignoreCase = true) }
 
     fun isSupportedFileName(fileName: String): Boolean =
-        games.any { it.fileName.equals(fileName, ignoreCase = true) }
+        findByFileName(fileName) != null
 }

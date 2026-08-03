@@ -56,7 +56,7 @@ object TeknoParrotSession {
 
     fun isLaunchIntent(intent: Intent?): Boolean = intent?.action == ACTION_LAUNCH_GAME
 
-    /** Validates the caller-owned envelope, maps the JVS page, and returns the canonical game. */
+    /** Validates the caller envelope, maps JVS input, and resolves private game storage. */
     fun begin(context: Context, intent: Intent): String? {
         if (!isLaunchIntent(intent))
             return null
@@ -71,10 +71,16 @@ object TeknoParrotSession {
         val externalRoot = context.getExternalFilesDir(null)?.canonicalFile ?: return null
         val gameRoot = File(externalRoot, "TeknoParrot/games").canonicalFile
         val canonicalGame = runCatching { requestedGame.canonicalFile }.getOrNull() ?: return null
-        if (!canonicalGame.isFile || canonicalGame.length() <= 0L ||
-            canonicalGame.extension.lowercase() !in GAME_EXTENSIONS ||
-            !canonicalGame.toPath().startsWith(gameRoot.toPath()))
+        if (canonicalGame.parentFile != gameRoot)
             return null
+        val requestedGameId = intent.getStringExtra(EXTRA_GAME_ID)?.take(128) ?: return null
+        val supportedGame =
+            TeknoParrotSupportedGames.resolve(requestedGameId, canonicalGame.name) ?: return null
+        val selectedDocument = TeknoParrotGameStorage.resolve(context, supportedGame)
+        val legacyGame = canonicalGame.takeIf {
+            it.isFile && it.length() > 0L && it.extension.lowercase() in GAME_EXTENSIONS
+        }?.absolutePath
+        val launchTarget = selectedDocument ?: legacyGame ?: return null
 
         val requestedPage = intent.getStringExtra(EXTRA_INPUT_PAGE_PATH)
             ?.takeIf { it.isNotBlank() }
@@ -89,10 +95,10 @@ object TeknoParrotSession {
         callbackPackage = requestedCallback
         token = requestedToken
         profileName = requestedProfile
-        gameId = intent.getStringExtra(EXTRA_GAME_ID)?.take(128).orEmpty()
+        gameId = supportedGame.gameId
         status = "accepted"
         publish(context, "accepted")
-        return canonicalGame.absolutePath
+        return launchTarget
     }
 
     fun attachActivity(value: EmulationActivity) {
@@ -188,12 +194,14 @@ object TeknoParrotSession {
     }
 
     fun readyGameIds(context: Context): ArrayList<String> {
-        val externalRoot = context.getExternalFilesDir(null) ?: return arrayListOf()
-        val gameRoot = File(externalRoot, "TeknoParrot/games")
-        val ids = gameRoot.walkTopDown()
-            .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in GAME_EXTENSIONS }
-            .map { it.name }
-            .distinct()
+        val gameRoot = context.getExternalFilesDir(null)?.let { File(it, "TeknoParrot/games") }
+        val ids = TeknoParrotSupportedGames.all()
+            .filter { game ->
+                TeknoParrotGameStorage.resolve(context, game) != null ||
+                    gameRoot?.let { File(it, game.fileName) }
+                        ?.let { it.isFile && it.length() > 0L } == true
+            }
+            .map { it.fileName }
             .sorted()
             .toList()
         return ArrayList(ids)

@@ -6,12 +6,10 @@ package org.dolphinemu.dolphinemu.teknoparrot
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
-import java.io.File
 
-/** SAF-based importer which lets the companion privately own a selected game image. */
+/** SAF-based selector which persists read access without copying a selected game image. */
 class TeknoParrotGameImportActivity : AppCompatActivity() {
     private var expectedName = ""
 
@@ -31,6 +29,10 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
                     // exact allowlisted filename is validated before and after
                     // selection, so accepting every provider MIME is safe.
                     type = "*/*"
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
                 },
                 PICK_GAME
             )
@@ -47,48 +49,13 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
             finishWith(false)
             return
         }
-        val selectedName = runCatching {
-            contentResolver.query(
-                source,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull()
-        if (!expectedName.equals(selectedName, ignoreCase = true)) {
-            Log.w(TAG, "Rejected selected game image: expected=$expectedName selected=$selectedName")
-            finishWith(false)
-            return
-        }
-
         Thread {
-            val imported = runCatching {
-                val externalRoot = getExternalFilesDir(null) ?: error("external files unavailable")
-                val root = File(externalRoot, "TeknoParrot/games").apply { mkdirs() }
-                val destination = File(root, expectedName).canonicalFile
-                check(destination.toPath().startsWith(root.canonicalFile.toPath()))
-                val temporary = File(root, expectedName + ".importing")
-                try {
-                    contentResolver.openInputStream(source).use { input ->
-                        requireNotNull(input)
-                        temporary.outputStream().use(input::copyTo)
-                    }
-                    check(temporary.length() > 0L)
-                    if (destination.exists())
-                        check(destination.delete())
-                    check(temporary.renameTo(destination))
-                } finally {
-                    if (temporary.exists())
-                        temporary.delete()
-                }
-                true
+            val linked = runCatching {
+                TeknoParrotGameStorage.persist(this, expectedName, source, data.flags)
             }.onFailure { error ->
-                Log.e(TAG, "Failed to import $expectedName", error)
+                Log.e(TAG, "Failed to retain access to $expectedName", error)
             }.getOrDefault(false)
-            runOnUiThread { finishWith(imported) }
+            runOnUiThread { finishWith(linked) }
         }.start()
     }
 
@@ -98,7 +65,7 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
     }
 
     private fun isSafeGameName(name: String): Boolean {
-        if (name.isBlank() || name.length > 255 || name != File(name).name)
+        if (name.isBlank() || name.length > 255)
             return false
         return TeknoParrotSupportedGames.isSupportedFileName(name)
     }
