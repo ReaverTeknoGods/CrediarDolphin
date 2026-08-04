@@ -1463,7 +1463,7 @@ CEXIRVA::CEXIRVA(Core::System& system) : IEXIDevice(system), m_JVS(), m_SI0(), m
 
 CEXIRVA::~CEXIRVA()
 {
-  if (!m_SRAM)
+  if (m_SRAM)
   {
     m_SRAM->Close();
     delete m_SRAM;
