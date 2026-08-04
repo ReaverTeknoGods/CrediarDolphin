@@ -1,0 +1,122 @@
+name: Build Linux
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: teknodolphin-linux
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: TeknoDolphin Linux x64
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Confirm checked-out source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install Linux build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            build-essential \
+            ccache \
+            cmake \
+            gettext \
+            libasound2-dev \
+            libavcodec-dev \
+            libavformat-dev \
+            libavutil-dev \
+            libbluetooth-dev \
+            libegl1-mesa-dev \
+            libevdev-dev \
+            libgl1-mesa-dev \
+            libpulse-dev \
+            libswresample-dev \
+            libswscale-dev \
+            libsystemd-dev \
+            libudev-dev \
+            libusb-1.0-0-dev \
+            libx11-dev \
+            libxi-dev \
+            libxrandr-dev \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            qt6-base-private-dev \
+            qt6-svg-dev \
+            unzip \
+            zip
+          ccache --set-config=max_size=4G
+          ccache --zero-stats
+
+      - name: Configure Release build
+        run: |
+          cmake -S . -B Build/linux-x64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DARCH=x86_64 \
+            -DLINUX_LOCAL_DEV=ON \
+            -DUSE_SYSTEM_LIBS=OFF \
+            -DENABLE_TESTS=OFF \
+            -DENABLE_LLVM=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build Linux binaries
+        run: cmake --build Build/linux-x64 --parallel 4
+
+      - name: Verify Linux executables
+        run: |
+          test -x Build/linux-x64/Binaries/dolphin-emu
+          test -x Build/linux-x64/Binaries/dolphin-emu-nogui
+          file Build/linux-x64/Binaries/dolphin-emu | grep -F "ELF 64-bit"
+          file Build/linux-x64/Binaries/dolphin-emu-nogui | grep -F "ELF 64-bit"
+          ldd Build/linux-x64/Binaries/dolphin-emu | tee /tmp/dolphin-emu.ldd
+          ldd Build/linux-x64/Binaries/dolphin-emu-nogui | tee /tmp/dolphin-emu-nogui.ldd
+          ! grep -F "not found" /tmp/dolphin-emu.ldd
+          ! grep -F "not found" /tmp/dolphin-emu-nogui.ldd
+          QT_QPA_PLATFORM=offscreen Build/linux-x64/Binaries/dolphin-emu --version
+          Build/linux-x64/Binaries/dolphin-emu-nogui --version
+
+      - name: Package portable Linux ZIP
+        run: |
+          PACKAGE_ROOT="$GITHUB_WORKSPACE/out/teknodolphin-linux-x64"
+          ARCHIVE="$GITHUB_WORKSPACE/out/teknodolphin-linux-x64.zip"
+          mkdir -p "$PACKAGE_ROOT"
+          cp -a Build/linux-x64/Binaries/. "$PACKAGE_ROOT/"
+          rm -rf "$PACKAGE_ROOT/Sys" "$PACKAGE_ROOT/Licenses"
+          rm -f "$PACKAGE_ROOT/COPYING"
+          cp -a Data/Sys "$PACKAGE_ROOT/Sys"
+          cp -a LICENSES "$PACKAGE_ROOT/Licenses"
+          cp COPYING "$PACKAGE_ROOT/COPYING"
+          touch "$PACKAGE_ROOT/portable.txt"
+          (cd "$PACKAGE_ROOT" && zip -9 -r "$ARCHIVE" .)
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          unzip -t "$ARCHIVE"
+
+      - name: Report native compiler cache
+        if: always()
+        run: ccache --show-stats
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: teknodolphin-linux-x64
+          path: |
+            out/teknodolphin-linux-x64.zip
+            out/teknodolphin-linux-x64.zip.sha256
+          if-no-files-found: error
