@@ -12,6 +12,7 @@
 #include <fmt/format.h>
 
 #include "Common/BitUtils.h"
+#include "Common/CommonPaths.h"
 #include "Common/CommonTypes.h"
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
@@ -494,17 +495,25 @@ void Init()
   if (!s_backup.IsOpen())
     PanicAlertFmt("Failed to open/create: {}", base_path + "backup.bin");
 
-  // This is the firmware for the Triforce
-  const std::string sega_boot_filename = base_path + "segaboot.gcm";
+  // Prefer a user-provided firmware override, then fall back to the firmware shipped in Sys.
+  // Desktop packages and Android both install shared read-only data in Sys, while older
+  // TeknoParrot packages only copied mutable Triforce state into User.
+  const std::string user_sega_boot_filename = base_path + "segaboot.gcm";
+  const std::string system_sega_boot_filename =
+      File::GetSysDirectory() + TRI_SYS_DIR DIR_SEP "segaboot.gcm";
+  const std::string sega_boot_filename = File::Exists(user_sega_boot_filename) ?
+                                             user_sega_boot_filename :
+                                             system_sega_boot_filename;
 
   if (!File::Exists(sega_boot_filename))
   {
-    PanicAlertFmt("Failed to open segaboot.gcm({}), which is required for test menus.",
-                  sega_boot_filename.c_str());
+    PanicAlertFmt(
+        "Failed to open segaboot.gcm, which is required for test menus. Searched: {} and {}",
+        user_sega_boot_filename, system_sega_boot_filename);
     return;
   }
 
-  File::IOFile sega_boot(sega_boot_filename, "rb+");
+  File::IOFile sega_boot(sega_boot_filename, "rb");
   if (!sega_boot.IsOpen())
   {
     PanicAlertFmt("Failed to read: {}", sega_boot_filename);
