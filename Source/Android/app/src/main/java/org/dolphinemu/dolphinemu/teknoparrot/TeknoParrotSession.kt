@@ -6,6 +6,7 @@ package org.dolphinemu.dolphinemu.teknoparrot
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import com.teknogods.input.MappedGamepads
 import org.dolphinemu.dolphinemu.NativeLibrary
 import org.dolphinemu.dolphinemu.activities.EmulationActivity
 import java.io.File
@@ -38,6 +39,10 @@ object TeknoParrotSession {
     @Volatile private var callbackPackage = ""
     @Volatile private var token = ""
     @Volatile private var status = "stopped"
+    internal var gamepads: MappedGamepads? = null
+        private set
+    var touchEnabled = true
+        private set
     @Volatile var profileName = ""
         private set
     @Volatile var gameId = ""
@@ -47,12 +52,13 @@ object TeknoParrotSession {
     val isActive: Boolean
         get() = token.isNotBlank() && status != "stopped"
 
+    private var layout: TeknoParrotArcadeLayout? = null
+
     val isDrivingProfile: Boolean
-        get() {
-            val normalized = (gameId + " " + profileName).lowercase()
-            return normalized.contains("fzero") || normalized.contains("mario kart") ||
-                normalized.contains("mariokart")
-        }
+        get() = layout == TeknoParrotArcadeLayout.MARIO_KART || layout == TeknoParrotArcadeLayout.F_ZERO
+
+    val isVirtuaStriker4: Boolean
+        get() = layout == TeknoParrotArcadeLayout.VIRTUA_STRIKER_4
 
     fun isLaunchIntent(intent: Intent?): Boolean = intent?.action == ACTION_LAUNCH_GAME
 
@@ -88,14 +94,43 @@ object TeknoParrotSession {
             ?: File(externalRoot, "TeknoParrot/bridge/TeknoParrot_JvsState.page")
         val bridgeRoot = File(externalRoot, "TeknoParrot/bridge").canonicalFile
         val canonicalPage = runCatching { requestedPage.canonicalFile }.getOrNull() ?: return null
-        if (!canonicalPage.toPath().startsWith(bridgeRoot.toPath()) ||
-            !attachInputPage(canonicalPage))
+        if (!canonicalPage.toPath().startsWith(bridgeRoot.toPath()))
             return null
+
+        // Release the previous publisher before resetting a reused page.
+        gamepads?.pause()
+        if (!attachInputPage(canonicalPage, supportedGame.layout)) {
+            gamepads?.resume()
+            return null
+        }
+        TeknoParrotJvsInput.clearOverlayInput()
 
         callbackPackage = requestedCallback
         token = requestedToken
         profileName = requestedProfile
         gameId = supportedGame.gameId
+        layout = supportedGame.layout
+        touchEnabled = intent.getBooleanExtra("touchControls", true)
+        val saved = intent.getStringArrayExtra("gamepadBindings")
+        // Route VS4 defaults through the same two-slot page as saved controls.
+        // The generic single-player overlay writes pedals into P2 X/Y.
+        val controls = if (isVirtuaStriker4) {
+            val mappings = intent.getStringArrayExtra("mappings") ?: emptyArray()
+            val axes = intent.getStringArrayExtra("axes")
+            Intent(intent)
+                .putExtra("gamepadBindings", TeknoParrotVirtuaStriker4.bindings(saved, mappings, axes))
+                .putExtra("axes", TeknoParrotVirtuaStriker4.axisTypes(mappings, axes))
+        } else intent
+        gamepads = if (!isVirtuaStriker4 && saved.isNullOrEmpty()) null else {
+            val input = runCatching {
+                TeknoParrotMappedInput(canonicalPage, supportedGame.layout)
+            }
+                .getOrElse {
+                    clear()
+                    return null
+                }
+            MappedGamepads.create(context, controls, input::publish)
+        }
         status = "accepted"
         publish(context, "accepted")
         return launchTarget
@@ -166,15 +201,16 @@ object TeknoParrotSession {
         )
     }
 
-    private fun attachInputPage(page: File): Boolean = runCatching {
+    private fun attachInputPage(page: File, layout: TeknoParrotArcadeLayout): Boolean = runCatching {
         page.parentFile?.mkdirs()
         RandomAccessFile(page, "rw").use { file ->
             if (file.length() < 4096L)
                 file.setLength(4096L)
+            // A running reader may still have this file mapped during a relaunch.
+            val header = ByteArray(64)
+            TeknoParrotMappedInput.initialAxes(layout).copyInto(header, destinationOffset = 12)
             file.seek(0L)
-            file.write(ByteArray(64))
-            file.seek(12L)
-            file.write(byteArrayOf(0x80.toByte(), 0x80.toByte(), 0, 0))
+            file.write(header)
         }
         ParcelFileDescriptor.open(page, ParcelFileDescriptor.MODE_READ_WRITE).use { descriptor ->
             check(TeknoParrotJvsInput.setInputPageFileDescriptor(descriptor.fd))
@@ -183,6 +219,9 @@ object TeknoParrotSession {
     }.getOrDefault(false)
 
     private fun clear() {
+        gamepads?.pause()
+        gamepads = null
+        touchEnabled = true
         TeknoParrotJvsInput.clearOverlayInput()
         TeknoParrotJvsInput.clearInputPage()
         callbackPackage = ""
@@ -190,6 +229,7 @@ object TeknoParrotSession {
         status = "stopped"
         profileName = ""
         gameId = ""
+        layout = null
         activity.clear()
     }
 

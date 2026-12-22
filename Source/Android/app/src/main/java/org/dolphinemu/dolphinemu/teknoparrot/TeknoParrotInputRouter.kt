@@ -15,6 +15,7 @@ object TeknoParrotInputRouter {
     fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!TeknoParrotSession.isActive)
             return false
+        TeknoParrotSession.gamepads?.let { return it.key(event) }
         val button = when (event.keyCode) {
             KeyEvent.KEYCODE_BUTTON_START -> TeknoParrotJvsInput.BUTTON_START
             KeyEvent.KEYCODE_BUTTON_SELECT -> TeknoParrotJvsInput.BUTTON_COIN
@@ -38,8 +39,10 @@ object TeknoParrotInputRouter {
     }
 
     fun dispatchMotionEvent(event: MotionEvent): Boolean {
-        if (!TeknoParrotSession.isActive ||
-            event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK)
+        if (!TeknoParrotSession.isActive)
+            return false
+        TeknoParrotSession.gamepads?.let { return it.motion(event) }
+        if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK)
             return false
 
         val x = centered(event.getAxisValue(MotionEvent.AXIS_X))

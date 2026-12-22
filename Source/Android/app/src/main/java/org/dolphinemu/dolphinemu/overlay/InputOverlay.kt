@@ -122,7 +122,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
         super.draw(canvas)
 
         if (TeknoParrotSession.isActive) {
-            teknoParrotArcadeOverlay.draw(canvas)
+            if (TeknoParrotSession.touchEnabled) teknoParrotArcadeOverlay.draw(canvas)
             return
         }
 
@@ -139,8 +139,15 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
         }
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus && TeknoParrotSession.isVirtuaStriker4)
+            teknoParrotArcadeOverlay.clear()
+    }
+
     override fun onTouch(v: View, event: MotionEvent): Boolean {
         if (TeknoParrotSession.isActive) {
+            if (!TeknoParrotSession.touchEnabled) return false
             val handled = teknoParrotArcadeOverlay.onTouch(event)
             invalidate()
             return handled

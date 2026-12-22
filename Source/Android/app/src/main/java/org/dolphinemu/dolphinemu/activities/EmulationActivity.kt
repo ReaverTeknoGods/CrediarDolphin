@@ -301,15 +301,22 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) TeknoParrotSession.gamepads?.clear()
         if (hasFocus) {
             enableFullscreenImmersive()
         }
+    }
+
+    override fun onPause() {
+        TeknoParrotSession.gamepads?.pause()
+        super.onPause()
     }
 
     override fun onResume() {
         ThemeHelper.setCorrectTheme(this)
 
         super.onResume()
+        TeknoParrotSession.gamepads?.resume()
 
         // If the whole app process was recreated, directory initialization might not be done yet.
         // If that's the case, we can't read settings, so skip reading the settings for now and do

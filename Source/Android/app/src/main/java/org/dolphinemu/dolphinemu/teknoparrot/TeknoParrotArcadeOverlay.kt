@@ -129,7 +129,9 @@ class TeknoParrotArcadeOverlay {
             }
         }
         TeknoParrotJvsInput.setOverlayAxis(TeknoParrotJvsInput.AXIS_X, xAxis, xActive)
-        TeknoParrotJvsInput.setOverlayAxis(TeknoParrotJvsInput.AXIS_Y, yAxis, yActive)
+        val stickY = if (TeknoParrotSession.isVirtuaStriker4 && yActive)
+            TeknoParrotVirtuaStriker4.touchY(yAxis) else yAxis
+        TeknoParrotJvsInput.setOverlayAxis(TeknoParrotJvsInput.AXIS_Y, stickY, yActive)
         TeknoParrotJvsInput.setOverlayAxis(TeknoParrotJvsInput.AXIS_GAS, gas, gasActive)
         TeknoParrotJvsInput.setOverlayAxis(TeknoParrotJvsInput.AXIS_BRAKE, brake, brakeActive)
         return true
@@ -152,7 +154,7 @@ class TeknoParrotArcadeOverlay {
         val utilityY = diameter * 0.7f
         val actionRight = width - diameter * 0.75f
         val actionBottom = height - diameter * 0.75f
-        return listOf(
+        val buttons = mutableListOf(
             Button(TeknoParrotJvsInput.BUTTON_COIN, "COIN", oval(width * 0.35f, utilityY)),
             Button(TeknoParrotJvsInput.BUTTON_START, "START", oval(width * 0.5f, utilityY)),
             Button(TeknoParrotJvsInput.BUTTON_SERVICE, "SERVICE", oval(width * 0.65f, utilityY)),
@@ -164,6 +166,11 @@ class TeknoParrotArcadeOverlay {
             Button(TeknoParrotJvsInput.BUTTON_5, "B5", oval(actionRight, actionBottom - 2 * (diameter + gap))),
             Button(TeknoParrotJvsInput.BUTTON_6, "B6", oval(actionRight - diameter - gap, actionBottom - 2 * (diameter + gap)))
         )
+        if (TeknoParrotSession.isVirtuaStriker4) {
+            buttons.add(Button(TeknoParrotJvsInput.BUTTON_9, "DASH",
+                oval(actionRight - 2 * (diameter + gap), actionBottom)))
+        }
+        return buttons
     }
 
     private fun movementBounds(): RectF {
