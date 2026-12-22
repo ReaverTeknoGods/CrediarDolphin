@@ -21,33 +21,27 @@
 namespace TeknoParrotJvsState
 {
 #ifdef _WIN32
-namespace
+bool ReadWindowsSnapshot(Snapshot* snapshot, const char* name)
 {
-std::once_flag s_windows_mapping_once;
-HANDLE s_windows_mapping = nullptr;
-void* s_windows_view = nullptr;
+  // TPUI owns the mapping. Creating or retaining it here leaves the last buttons pressed
+  // after the sender exits, and overrides standalone controls even without a launcher.
+  if (!snapshot)
+    return false;
 
-void InitializeWindowsMapping()
-{
-  s_windows_mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
-                                         SNAPSHOT_SIZE, "TeknoParrot_JvsState");
-  if (!s_windows_mapping)
-    return;
+  snapshot->fill(0);
+  const HANDLE mapping = OpenFileMappingA(FILE_MAP_READ, FALSE, name);
+  if (!mapping)
+    return false;
 
-  const bool created_new_mapping = GetLastError() != ERROR_ALREADY_EXISTS;
+  void* const view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, SNAPSHOT_SIZE);
+  CloseHandle(mapping);
+  if (!view)
+    return false;
 
-  s_windows_view =
-      MapViewOfFile(s_windows_mapping, FILE_MAP_ALL_ACCESS, 0, 0, SNAPSHOT_SIZE);
-
-  if (s_windows_view && created_new_mapping)
-  {
-    std::memset(s_windows_view, 0, SNAPSHOT_SIZE);
-    auto* const bytes = static_cast<u8*>(s_windows_view);
-    bytes[12] = 0x80;
-    bytes[13] = 0x80;
-  }
+  std::memcpy(snapshot->data(), view, snapshot->size());
+  UnmapViewOfFile(view);
+  return true;
 }
-}  // namespace
 #endif
 
 #ifdef ANDROID
@@ -101,15 +95,7 @@ bool ReadSnapshot(Snapshot* snapshot)
     return false;
 
 #ifdef _WIN32
-  std::call_once(s_windows_mapping_once, InitializeWindowsMapping);
-  if (!s_windows_view)
-  {
-    snapshot->fill(0);
-    return false;
-  }
-
-  std::memcpy(snapshot->data(), s_windows_view, snapshot->size());
-  return true;
+  return ReadWindowsSnapshot(snapshot, "TeknoParrot_JvsState");
 #elif defined(ANDROID)
   std::lock_guard lock(s_state_mutex);
   if (s_input_page)

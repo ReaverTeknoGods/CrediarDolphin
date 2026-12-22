@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Core/HW/TeknoParrotJvsState.h"
 
 class PointerWrap;
 
@@ -136,6 +137,9 @@ public:
   }
 
   void Update() override;
+
+  static void ApplyStrikerInputs(IOPorts& ports, const TeknoParrotJvsState::Snapshot& snapshot,
+                                 bool allow_test);
 
 private:
   FZeroAXSteeringWheel* const m_fzero_steering_wheel;

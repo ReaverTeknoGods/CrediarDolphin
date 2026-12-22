@@ -236,11 +236,70 @@ void Common_IOAdapter::Update()
   }
 }
 
+void TeknoParrot_IOAdapter::ApplyStrikerInputs(IOPorts& ports,
+                                               const TeknoParrotJvsState::Snapshot& snapshot,
+                                               bool allow_test)
+{
+  u32 control = 0;
+  u32 coin = 0;
+  std::memcpy(&control, snapshot.data() + 8, sizeof(control));
+  std::memcpy(&coin, snapshot.data() + 32, sizeof(coin));
+
+  // The native adapters have already polled Dolphin's pad. With TPUI attached a single key
+  // must not also trigger the pad's default Start, Shoot or Pass binding.
+  *ports.GetSystemInputs() = allow_test && (control & 1) ? 0x80 : 0;
+  ports.GetCoinInputs()[0] = coin != 0;
+  ports.GetCoinInputs()[1] = false;
+
+  const auto analog_inputs = ports.GetAnalogInputs();
+  for (u32 player = 0; player != IOPorts::PLAYER_COUNT; ++player)
+  {
+    const auto input = GetTeknoParrotPlayerInput(control, player);
+    const auto switches = ports.GetSwitchInputs(player);
+    switches[0] &= 0x10;  // Preserve the card presence sensor.
+    switches[1] &= 0x20;  // Preserve the card eject sensor.
+    if (input.start)
+      switches[0] |= 0x80;
+    if (input.service)
+      switches[0] |= 0x40;
+    if (input.button1)
+      switches[0] |= 0x01;
+    if (input.button2)
+      switches[0] |= 0x02;
+    if (input.button3)
+      switches[1] |= 0x80;
+    if (input.button9)
+      switches[1] |= 0x40;
+    if (input.button4)
+      switches[0] |= 0x20;
+    if (input.button5)
+      switches[0] |= 0x08;
+    if (input.button6)
+      switches[0] |= 0x04;
+
+    // A newly allocated or unbound player has two zero bytes. VS4 reserves the Y endpoints
+    // during calibration, so a valid full-left/full-down input is still distinguishable.
+    const auto axis = player * 2;
+    const u8 x = snapshot[12 + axis];
+    const u8 y = snapshot[13 + axis];
+    const bool unbound = x == 0 && y == 0;
+    analog_inputs[axis] = ExpandTeknoParrotAnalog(unbound ? 0x7f : u8(0xff - y));
+    analog_inputs[axis + 1] = ExpandTeknoParrotAnalog(unbound ? 0x80 : x);
+  }
+}
+
 void TeknoParrot_IOAdapter::Update()
 {
   TeknoParrotJvsState::Snapshot snapshot;
   if (!TeknoParrotJvsState::ReadSnapshot(&snapshot))
     return;
+
+  const auto game_type = AMMediaboard::GetGameType();
+  if (game_type == AMMediaboard::VirtuaStriker4 || game_type == AMMediaboard::VirtuaStriker4_2006)
+  {
+    ApplyStrikerInputs(*GetIOPorts(), snapshot, AMMediaboard::GetTestMenu());
+    return;
+  }
 
   u32 control = 0;
   u32 coin = 0;
@@ -265,7 +324,7 @@ void TeknoParrot_IOAdapter::Update()
   const auto analog_inputs = io_ports->GetAnalogInputs();
 
   using namespace AMMediaboard;
-  switch (GetGameType())
+  switch (game_type)
   {
   case FZeroAX:
   case FZeroAXMonster:
@@ -339,37 +398,6 @@ void TeknoParrot_IOAdapter::Update()
       if (input.button3)
         switches[0] |= 0x02;
     }
-    break;
-  }
-  case VirtuaStriker4:
-  case VirtuaStriker4_2006:
-  {
-    for (std::size_t player = 0; player != players.size(); ++player)
-    {
-      const auto& input = players[player];
-      const auto switches = io_ports->GetSwitchInputs(static_cast<u32>(player));
-      if (input.start)
-        switches[0] |= 0x80;
-      if (input.button1)
-        switches[0] |= 0x01;
-      if (input.button2)
-        switches[0] |= 0x02;
-      if (input.button3)
-        switches[1] |= 0x80;
-      if (input.button9)
-        switches[1] |= 0x40;
-      if (input.button4)
-        switches[0] |= 0x20;
-      if (input.button5)
-        switches[0] |= 0x08;
-      if (input.button6)
-        switches[0] |= 0x04;
-    }
-
-    analog_inputs[0] = ExpandTeknoParrotAnalog(u8(0xff - snapshot[13]));
-    analog_inputs[1] = ExpandTeknoParrotAnalog(snapshot[12]);
-    analog_inputs[2] = ExpandTeknoParrotAnalog(u8(0xff - snapshot[15]));
-    analog_inputs[3] = ExpandTeknoParrotAnalog(snapshot[14]);
     break;
   }
   case GekitouProYakyuu:

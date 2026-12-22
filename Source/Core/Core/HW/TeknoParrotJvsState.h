@@ -17,6 +17,10 @@ using Snapshot = std::array<u8, SNAPSHOT_SIZE>;
 // companion's touch/gamepad layer.
 bool ReadSnapshot(Snapshot* snapshot);
 
+#ifdef _WIN32
+bool ReadWindowsSnapshot(Snapshot* snapshot, const char* name);
+#endif
+
 #ifdef ANDROID
 bool SetInputPageFileDescriptor(int fd);
 void ClearInputPage();
