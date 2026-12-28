@@ -7,11 +7,31 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 
 /** SAF-based selector which persists read access without copying a selected game image. */
 class TeknoParrotGameImportActivity : AppCompatActivity() {
     private var expectedName = ""
+    private lateinit var status: TextView
+    private lateinit var choose: Button
+    private var pickerPending = false
+
+    // Keep a single permission update across activity recreation. A fresh process
+    // has no worker, so it must still offer the user a way to choose again.
+    class LinkState : ViewModel() {
+        var started = false
+        val result = MutableLiveData<Boolean>()
+    }
+
+    private val link by lazy { ViewModelProvider(this)[LinkState::class.java] }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -20,7 +40,39 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
             finishWith(false)
             return
         }
-        if (savedInstanceState == null) {
+        pickerPending = savedInstanceState?.getBoolean(PICKER_PENDING) == true
+        link.result.observe(this) { finishWith(it) }
+        if (link.started) {
+            showProgress()
+            return
+        }
+
+        status = TextView(this).apply { text = "Choose $expectedName" }
+        choose = Button(this).apply {
+            text = "Choose game file"
+            setOnClickListener { openPicker() }
+        }
+        val cancel = Button(this).apply {
+            setText(android.R.string.cancel)
+            setOnClickListener { finishWith(false) }
+        }
+        // If Files disappears without a result, leave a way back on screen.
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(32, 48, 32, 48)
+            addView(status)
+            addView(choose)
+            addView(cancel)
+        }
+        setContentView(ScrollView(this).apply { addView(content) })
+        if (savedInstanceState == null) openPicker()
+    }
+
+    private fun openPicker() {
+        choose.isEnabled = false
+        pickerPending = true
+        try {
             startActivityForResult(
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -36,26 +88,56 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
                 },
                 PICK_GAME
             )
+        } catch (error: RuntimeException) {
+            pickerPending = false
+            choose.isEnabled = true
+            status.text = "Cannot open the file picker. Check that the system Files app is enabled, then try again."
+            Log.w(TAG, "Unable to open the document picker", error)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!link.started && ::choose.isInitialized) choose.isEnabled = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(PICKER_PENDING, pickerPending)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showProgress() {
+        setContentView(TextView(this).apply {
+            gravity = Gravity.CENTER
+            text = "Checking $expectedName…"
+        })
     }
 
     @Deprecated("Android still dispatches the SAF result through this callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK_GAME)
+        // A failed launch can also deliver a synthetic cancellation.
+        if (requestCode != PICK_GAME || !pickerPending || link.started)
             return
+        pickerPending = false
         val source = data?.data
         if (resultCode != Activity.RESULT_OK || source == null) {
             finishWith(false)
             return
         }
+        link.started = true
+        showProgress()
+        val result = link.result
+        val context = applicationContext
+        val name = expectedName
+        val flags = data.flags
         Thread {
             val linked = runCatching {
-                TeknoParrotGameStorage.persist(this, expectedName, source, data.flags)
+                TeknoParrotGameStorage.persist(context, name, source, flags)
             }.onFailure { error ->
-                Log.e(TAG, "Failed to retain access to $expectedName", error)
+                Log.e(TAG, "Failed to retain access to $name", error)
             }.getOrDefault(false)
-            runOnUiThread { finishWith(linked) }
+            result.postValue(linked)
         }.start()
     }
 
@@ -72,6 +154,7 @@ class TeknoParrotGameImportActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_EXPECTED_FILE = "com.teknoparrot.dolphin.extra.EXPECTED_FILE"
+        private const val PICKER_PENDING = "pickerPending"
         private const val PICK_GAME = 0xD011
         private const val TAG = "TeknoParrotImport"
     }
